@@ -118,7 +118,7 @@ constexpr const char* kBody = R"json({
 } // namespace
 
 GLT_TEST(UpdateJson, selects_the_setup_asset_and_normalises_the_digest) {
-    const auto r = parse_latest_json(kBody, kHubExe);
+    const auto r = parse_latest_json(kBody, kBetaExe);
     CHECK(r.has_value());
     if (!r) return;
     CHECK(r->kind == Kind::Installer); // the setup wins wherever it appears
@@ -132,10 +132,10 @@ GLT_TEST(UpdateJson, selects_the_setup_asset_and_normalises_the_digest) {
              std::string("https://github.com/realLLUKS/GameloopTurner/releases/tag/v2.1.0"));
 }
 
-GLT_TEST(UpdateJson, falls_back_to_the_variant_portable_exe) {
-    // The CURRENT release workflow attaches per-variant portable exes and
-    // zips; the setup only exists inside the zips. A Beta build must pick its
-    // own exe and mark it portable.
+GLT_TEST(UpdateJson, falls_back_to_the_portable_exe_when_no_setup_is_attached) {
+    // The release workflow attaches portable exes and zips; the setup only
+    // exists inside the zips. The build must pick its own exe and mark it
+    // portable.
     std::string body = R"json({
       "tag_name": "v2.1.0",
       "html_url": "https://x/tag/v2.1.0",
@@ -144,27 +144,16 @@ GLT_TEST(UpdateJson, falls_back_to_the_variant_portable_exe) {
         {"name": "GameLoopTuner-Beta.exe",
          "browser_download_url": "https://x/beta.exe",
          "size": 1939456, "digest": "sha256:BF6C"},
-        {"name": "GameLoopTuner-Hub.exe",
-         "browser_download_url": "https://x/hub.exe",
-         "size": 1939456, "digest": "sha256:FF"},
         {"name": "SHA256SUMS.txt", "digest": "sha256:02"}
       ]
     })json";
 
-    const auto beta = parse_latest_json(body, kBetaExe);
-    CHECK(beta.has_value());
-    if (beta) {
-        CHECK(beta->kind == Kind::Portable);
-        CHECK_EQ(beta->asset_name, std::string(kBetaExe));
-        CHECK_EQ(beta->sha256, std::string("bf6c"));
-        CHECK_NE(beta->asset_name, std::string(kHubExe)); // never another variant's exe
-    }
-
-    const auto hub = parse_latest_json(body, kHubExe);
-    CHECK(hub.has_value());
-    if (hub) {
-        CHECK(hub->kind == Kind::Portable);
-        CHECK_EQ(hub->asset_name, std::string(kHubExe));
+    const auto r = parse_latest_json(body, kBetaExe);
+    CHECK(r.has_value());
+    if (r) {
+        CHECK(r->kind == Kind::Portable);
+        CHECK_EQ(r->asset_name, std::string(kBetaExe));
+        CHECK_EQ(r->sha256, std::string("bf6c"));
     }
 }
 
@@ -197,7 +186,7 @@ GLT_TEST(UpdateJson, refuses_a_release_without_a_digest) {
     })json";
     // A digestless setup is skipped, not trusted — and with nothing else
     // usable the release is Kind::None, still valid JSON-wise.
-    const auto r = parse_latest_json(no_digest, kHubExe);
+    const auto r = parse_latest_json(no_digest, kBetaExe);
     CHECK(r.has_value());
     if (r) CHECK(r->kind == Kind::None);
 
@@ -207,7 +196,7 @@ GLT_TEST(UpdateJson, refuses_a_release_without_a_digest) {
                   "browser_download_url": "https://x/setup.exe",
                   "digest": "md5:abcd"}]
     })json";
-    const auto r2 = parse_latest_json(wrong_scheme, kHubExe);
+    const auto r2 = parse_latest_json(wrong_scheme, kBetaExe);
     CHECK(r2.has_value());
     if (r2) CHECK(r2->kind == Kind::None);
 }

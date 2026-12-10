@@ -37,7 +37,6 @@
 #include "glt/core/procs.hpp"
 #include "glt/core/registry.hpp"
 #include "glt/core/update.hpp"
-#include "glt/core/variant.hpp"
 
 namespace glt::ui {
 
@@ -50,7 +49,6 @@ enum class Page {
     VmPriority,
     Network,
     Backups,
-    BackupBundle,
     Logs,
     About,
 };
@@ -90,21 +88,6 @@ public:
     // ── Lifecycle ──────────────────────────────────────────────────────────
     void startup();   // detect_applied + baseline + start the drift monitor
     void shutdown();  // stop threads, flush the queue
-
-    // ── Variant (first-launch selector) ────────────────────────────────────
-    // The compiled variant governs behaviour; the persisted choice is the
-    // user's record of which GameLoop they have. See glt/core/variant.hpp.
-    [[nodiscard]] bool variant_picker_open() const { return variant_picker_open_; }
-    [[nodiscard]] bool variant_chosen() const { return variant_chosen_; }
-    [[nodiscard]] variant::Id chosen_variant() const { return chosen_variant_; }
-    [[nodiscard]] variant::Id compiled_variant() const { return variant::compiled(); }
-
-    // Records + persists the choice and closes the picker.
-    void choose_variant(variant::Id id);
-    // Re-opens the picker (About page).
-    void open_variant_picker();
-    // Forgets the persisted choice and re-opens the picker.
-    void clear_variant_choice();
 
     // ── Language (i18n) ──────────────────────────────────────────────────
     [[nodiscard]] std::string_view language() const { return language_; }
@@ -249,13 +232,16 @@ public:
         std::optional<preflight::Report> preflight;
         // keymap
         std::optional<std::string> lastmodeid;
+        std::optional<std::string> active_solution;
         std::optional<std::string> mode145_solution;
         std::optional<std::string> recentlyused;
         std::vector<keymaps::Solution> solutions;
         std::vector<std::string> jump_tags;
+        std::vector<int> jump_tex_ids;
         std::vector<std::string> triggers;
         bool tex_10004 = false;
         bool tex_10046 = false;
+        bool smk_readonly = false;
         // codm
         std::string local_user_config; // raw JSON
         std::string host_config;      // raw JSON
@@ -351,12 +337,6 @@ private:
 
     DriftState drift_state_ = DriftState::NoBaseline;
     std::vector<std::vector<drift::DriftItem>> drift_reports_;
-
-    // Variant selection. chosen_variant_ mirrors the persisted choice; the
-    // compiled variant is read from the build macro via variant::compiled().
-    variant::Id chosen_variant_ = variant::Id::Beta;
-    bool variant_chosen_ = false;
-    bool variant_picker_open_ = false;
 
     // Active UI language (glt/core/i18n.hpp). language_auto_ distinguishes "the
     // user pinned this language" from "it follows Windows" — the About card

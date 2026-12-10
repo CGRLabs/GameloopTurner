@@ -33,13 +33,12 @@ namespace setup {
 // kUninstallKeyName, so renaming it orphans every existing installation.
 inline constexpr wchar_t kProductName[]    = L"GameLoop Tuner";
 inline constexpr wchar_t kPublisher[]      = L"realLLUKS";
-// The installed app file keeps the original name regardless of which variant
-// payload was shipped, so shortcuts, the running-check and the uninstall entry
-// stay stable across a Beta -> Hub reinstall. run_install() accepts any of the
-// variant payload names below and installs it under kExeName.
+// The installed app file keeps the original name regardless of the payload name,
+// so shortcuts, the running-check and the uninstall entry stay stable across
+// reinstalls. run_install() accepts either payload name below and installs it
+// under kExeName.
 inline constexpr wchar_t kExeName[]        = L"GameLoopTuner.exe";
 inline constexpr wchar_t kExeNameBeta[]    = L"GameLoopTuner-Beta.exe";
-inline constexpr wchar_t kExeNameHub[]     = L"GameLoopTuner-Hub.exe";
 inline constexpr wchar_t kSetupName[]      = L"GameLoopTunerSetup.exe";
 inline constexpr wchar_t kInstallDirName[] = L"GameLoop Tuner";
 inline constexpr wchar_t kUninstallKeyName[] = L"GameLoopTuner";

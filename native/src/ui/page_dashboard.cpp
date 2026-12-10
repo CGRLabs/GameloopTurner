@@ -31,6 +31,36 @@ using json = nlohmann::json;
 
 ImVec4 col(theme::Rgb c) { return ImVec4(c.r, c.g, c.b, c.a); }
 
+// One place that resolves "which solution is active and is it flat", shared by
+// the summary strip and the keymap card so the two can never disagree.
+struct KeymapSummary {
+    std::string mode = "?";
+    std::string name = "?";
+    std::string rules = "?";
+    bool flat = false;
+};
+
+KeymapSummary keymap_summary(const App::Dashboard& d) {
+    KeymapSummary ks;
+    ks.mode = d.lastmodeid.value_or("?");
+
+    for (const auto& s : d.solutions) {
+        if (s.mode != ks.mode) continue;
+        if (ks.mode == "145" && d.mode145_solution && s.sol == *d.mode145_solution) {
+            ks.name = s.name;
+            ks.rules = std::to_string(s.rule_count);
+            ks.flat = (s.rule_count == 0);
+            return ks;
+        }
+        if (ks.name == "?") {
+            ks.name = s.name;
+            ks.rules = std::to_string(s.rule_count);
+            ks.flat = (s.rule_count == 0);
+        }
+    }
+    return ks;
+}
+
 void card_gameloop(App& app, const App::Dashboard& d) {
     const float avail_w = ImGui::GetContentRegionAvail().x;
     ImGui::PushStyleColor(ImGuiCol_ChildBg, col(theme::kBgCard));
@@ -269,24 +299,7 @@ void card_keymap(const App::Dashboard& d) {
     ImGui::BeginChild("##card_km_status", ImVec2(avail_w, 0),
                       ImGuiChildFlags_Borders | ImGuiChildFlags_AutoResizeY);
 
-    bool active_flat = false;
-    std::string active_name = "?";
-    std::string active_rules = "?";
-    const std::string lm = d.lastmodeid.value_or("?");
-
-    for (const auto& s : d.solutions) {
-        if (s.mode != lm) continue;
-        if (lm == "145" && d.mode145_solution && s.sol == *d.mode145_solution) {
-            active_name = s.name;
-            active_rules = std::to_string(s.rule_count);
-            active_flat = (s.rule_count == 0);
-            break;
-        } else if (active_name == "?") {
-            active_name = s.name;
-            active_rules = std::to_string(s.rule_count);
-            active_flat = (s.rule_count == 0);
-        }
-    }
+    const KeymapSummary ks = keymap_summary(d);
 
     ImGui::PushFont(fonts::current().body);
     ImGui::PushStyleColor(ImGuiCol_Text, col(theme::kTextPrimary));
@@ -298,7 +311,7 @@ void card_keymap(const App::Dashboard& d) {
                          "the layout can auto-switch mid-match."));
 
     ImGui::SameLine(0, 10.0f);
-    if (active_flat) {
+    if (ks.flat) {
         widgets::status_pill(tr("ANTI-SHAKE STABLE"), col(theme::kOk), col(theme::kOkBg));
     } else {
         widgets::status_pill(tr("AUTO-SWITCH ACTIVE"), col(theme::kWarn), col(theme::kWarnBg));
@@ -306,14 +319,15 @@ void card_keymap(const App::Dashboard& d) {
 
     ImGui::Dummy(ImVec2(0, 6));
 
-    widgets::kv_row(tr("Active Mode"), lm == "145" ? tr("145 (Multiplayer / General)") : lm.c_str());
-    widgets::kv_row(tr("Layout Name"), active_name);
+    widgets::kv_row(tr("Active Mode"),
+                    ks.mode == "145" ? tr("145 (Multiplayer / General)") : ks.mode.c_str());
+    widgets::kv_row(tr("Layout Name"), ks.name);
 
-    const ImVec4 rule_col = active_flat ? col(theme::kOk) : col(theme::kWarn);
+    const ImVec4 rule_col = ks.flat ? col(theme::kOk) : col(theme::kWarn);
     const std::string rules_label =
-        active_rules + (active_flat
-                            ? std::string(" (") + tr("0 rules - immune to layout jumping") + ")"
-                            : std::string(" ") + tr("rules (can auto-switch)"));
+        ks.rules + (ks.flat
+                        ? std::string(" (") + tr("0 rules - immune to layout jumping") + ")"
+                        : std::string(" ") + tr("rules (can auto-switch)"));
     widgets::kv_row(tr("Switch Rules"), rules_label, &rule_col);
 
     ImGui::EndChild();
@@ -379,6 +393,133 @@ void card_preflight(const App::Dashboard& d) {
     ImGui::EndChild();
     ImGui::PopStyleVar(3);
     ImGui::PopStyleColor(2);
+}
+
+void card_service(const App::Dashboard& d) {
+    const float avail_w = ImGui::GetContentRegionAvail().x;
+    ImGui::PushStyleColor(ImGuiCol_ChildBg, col(theme::kBgCard));
+    ImGui::PushStyleColor(ImGuiCol_Border, col(theme::kBorder));
+    ImGui::PushStyleVar(ImGuiStyleVar_ChildRounding, theme::kCardRadius);
+    ImGui::PushStyleVar(ImGuiStyleVar_ChildBorderSize, 1.0f);
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(16.0f, 14.0f));
+
+    ImGui::BeginChild("##card_service", ImVec2(avail_w, 0),
+                      ImGuiChildFlags_Borders | ImGuiChildFlags_AutoResizeY);
+
+    ImGui::PushFont(fonts::current().body);
+    ImGui::PushStyleColor(ImGuiCol_Text, col(theme::kTextPrimary));
+    ImGui::TextUnformatted(tr("GameLoop Service"));
+    ImGui::PopStyleColor();
+    ImGui::PopFont();
+    widgets::help_marker(tr("The background service that starts GameLoop on boot. "
+                            "Set it to Manual in services.msc if you don't want that."));
+
+    ImGui::SameLine(0, 10.0f);
+    if (!d.service.found) {
+        widgets::status_pill(tr("NOT FOUND"), col(theme::kTextMuted), col(theme::kInput));
+    } else if (d.service.is_running()) {
+        widgets::status_pill(str::to_utf8(d.service.state_text()), col(theme::kOk),
+                             col(theme::kOkBg));
+    } else {
+        widgets::status_pill(str::to_utf8(d.service.state_text()), col(theme::kWarn),
+                             col(theme::kWarnBg));
+    }
+
+    ImGui::Dummy(ImVec2(0, 4));
+    widgets::kv_row(tr("Start type"), str::to_utf8(d.service.start_type_text()));
+    widgets::kv_row(tr("State code"), std::to_string(d.service.current_state));
+
+    ImGui::EndChild();
+    ImGui::PopStyleVar(3);
+    ImGui::PopStyleColor(2);
+}
+
+void card_drive(const App::Dashboard& d) {
+    const auto& g = d.drive;
+    const float avail_w = ImGui::GetContentRegionAvail().x;
+    ImGui::PushStyleColor(ImGuiCol_ChildBg, col(theme::kBgCard));
+    ImGui::PushStyleColor(ImGuiCol_Border, col(theme::kBorder));
+    ImGui::PushStyleVar(ImGuiStyleVar_ChildRounding, theme::kCardRadius);
+    ImGui::PushStyleVar(ImGuiStyleVar_ChildBorderSize, 1.0f);
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(16.0f, 14.0f));
+
+    ImGui::BeginChild("##card_drive", ImVec2(avail_w, 0),
+                      ImGuiChildFlags_Borders | ImGuiChildFlags_AutoResizeY);
+
+    ImGui::PushFont(fonts::current().body);
+    ImGui::PushStyleColor(ImGuiCol_Text, col(theme::kTextPrimary));
+    ImGui::TextUnformatted(tr("Drive Health"));
+    ImGui::PopStyleColor();
+    ImGui::PopFont();
+    widgets::help_marker(tr("GameLoop needs at least 10 GB free for updates and VHD "
+                            "growth. Below that, updates fail silently."));
+
+    ImGui::SameLine(0, 10.0f);
+    if (g.free_gb < 0.0) {
+        widgets::status_pill(tr("UNKNOWN"), col(theme::kTextMuted), col(theme::kInput));
+    } else if (g.ok) {
+        widgets::status_pill(tr("OK"), col(theme::kOk), col(theme::kOkBg));
+    } else {
+        widgets::status_pill(tr("LOW SPACE"), col(theme::kError), col(theme::kErrorBg));
+    }
+
+    ImGui::Dummy(ImVec2(0, 4));
+    widgets::kv_row(tr("Drive"), g.drive.empty() ? "?" : str::to_utf8(g.drive));
+    if (g.free_gb >= 0.0) {
+        char free_buf[48];
+        std::snprintf(free_buf, sizeof(free_buf), "%.1f GB", g.free_gb);
+        char min_buf[48];
+        std::snprintf(min_buf, sizeof(min_buf), "%.0f GB", g.min_gb);
+        const ImVec4 free_col = col(theme::kError);
+        widgets::kv_row(tr("Free"), free_buf, g.ok ? nullptr : &free_col);
+        widgets::kv_row(tr("Engine minimum"), min_buf);
+    } else {
+        widgets::kv_row(tr("Free"), tr("could not read"));
+    }
+
+    ImGui::EndChild();
+    ImGui::PopStyleVar(3);
+    ImGui::PopStyleColor(2);
+}
+
+// Compact status strip above the cards: the five facts a user checks first.
+void summary_pill(const char* text, theme::Rgb fg, theme::Rgb bg) {
+    widgets::status_pill(text, col(fg), col(bg));
+    ImGui::SameLine(0, 6.0f);
+}
+
+void draw_summary_strip(App& app) {
+    const auto& d = app.dashboard();
+    const KeymapSummary ks = keymap_summary(d);
+
+    ImGui::PushFont(fonts::current().small_text);
+
+    if (!d.procs.empty()) summary_pill(tr("Engine running"), theme::kOk, theme::kOkBg);
+    else summary_pill(tr("Engine stopped"), theme::kTextMuted, theme::kInput);
+
+    if (ks.flat) summary_pill(tr("Keymap flat"), theme::kOk, theme::kOkBg);
+    else summary_pill(tr("Keymap smart"), theme::kWarn, theme::kWarnBg);
+
+    if (d.preflight.has_value()) {
+        const auto st = d.preflight->overall;
+        if (st == glt::preflight::Status::Ok) {
+            summary_pill(tr("Install healthy"), theme::kOk, theme::kOkBg);
+        } else if (st == glt::preflight::Status::Warn) {
+            summary_pill(tr("Install warnings"), theme::kWarn, theme::kWarnBg);
+        } else {
+            summary_pill(tr("Install incompatible"), theme::kError, theme::kErrorBg);
+        }
+    }
+
+    if (d.drive.free_gb < 0.0) summary_pill(tr("Drive unknown"), theme::kTextMuted, theme::kInput);
+    else if (d.drive.ok) summary_pill(tr("Drive OK"), theme::kOk, theme::kOkBg);
+    else summary_pill(tr("Drive low"), theme::kError, theme::kErrorBg);
+
+    if (d.service.is_running()) summary_pill(tr("Service running"), theme::kOk, theme::kOkBg);
+    else summary_pill(tr("Service stopped"), theme::kTextMuted, theme::kInput);
+
+    ImGui::NewLine();
+    ImGui::PopFont();
 }
 
 } // namespace
@@ -495,21 +636,49 @@ void draw_dashboard(App& app) {
 
     ImGui::Dummy(ImVec2(0, 4));
 
-    // ── 3. Windows 11 Status Cards ─────────────────────────────────────────
-    card_gameloop(app, app.dashboard());
-    ImGui::Dummy(ImVec2(0, 8));
+    // ── 3. Summary strip + status cards ───────────────────────────────────
+    draw_summary_strip(app);
+    ImGui::Dummy(ImVec2(0, 10));
 
-    card_allocation(app.dashboard(), app);
-    ImGui::Dummy(ImVec2(0, 8));
+    // Two columns when the window is wide enough; a single stack otherwise.
+    const bool wide = ImGui::GetContentRegionAvail().x >= 900.0f;
 
-    card_keymap(app.dashboard());
-    ImGui::Dummy(ImVec2(0, 8));
-
-    card_codm_settings(app.dashboard());
-    ImGui::Dummy(ImVec2(0, 8));
-
-    card_preflight(app.dashboard());
-    ImGui::Dummy(ImVec2(0, 16));
+    if (!wide) {
+        card_gameloop(app, app.dashboard());
+        ImGui::Dummy(ImVec2(0, 8));
+        card_allocation(app.dashboard(), app);
+        ImGui::Dummy(ImVec2(0, 8));
+        card_keymap(app.dashboard());
+        ImGui::Dummy(ImVec2(0, 8));
+        card_codm_settings(app.dashboard());
+        ImGui::Dummy(ImVec2(0, 8));
+        card_drive(app.dashboard());
+        ImGui::Dummy(ImVec2(0, 8));
+        card_service(app.dashboard());
+        ImGui::Dummy(ImVec2(0, 8));
+        card_preflight(app.dashboard());
+        ImGui::Dummy(ImVec2(0, 8));
+    } else {
+        ImGui::PushStyleVar(ImGuiStyleVar_CellPadding, ImVec2(8, 8));
+        if (ImGui::BeginTable("##dash_grid", 2, ImGuiTableFlags_SizingStretchSame)) {
+            auto row = [&](auto&& left, auto&& right) {
+                ImGui::TableNextRow();
+                ImGui::TableNextColumn();
+                left();
+                ImGui::TableNextColumn();
+                right();
+            };
+            row([&] { card_gameloop(app, app.dashboard()); },
+                [&] { card_allocation(app.dashboard(), app); });
+            row([&] { card_keymap(app.dashboard()); },
+                [&] { card_codm_settings(app.dashboard()); });
+            row([&] { card_drive(app.dashboard()); },
+                [&] { card_service(app.dashboard()); });
+            row([&] { card_preflight(app.dashboard()); }, [] {});
+            ImGui::EndTable();
+        }
+        ImGui::PopStyleVar();
+    }
 
     ImGui::EndChild();
     ImGui::EndChild();

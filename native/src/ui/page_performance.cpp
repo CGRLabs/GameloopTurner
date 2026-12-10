@@ -448,45 +448,6 @@ void draw_performance(App& app) {
 
     widgets::infobar("\uE946", tr("Hardware Adaptability:"), info_msg);
 
-    // Hardware Presets Chips
-    ImGui::Dummy(ImVec2(0, 4));
-    ImGui::TextColored(col(theme::kTextDim), "%s", tr("Quick Presets:"));
-    ImGui::SameLine(0, 10.0f);
-
-    const int max_c = app.max_cores();
-    const int max_m = app.max_mem_gb();
-    const int preset_bal_c = std::clamp(host.cores / 2, 2, max_c);
-    const int preset_bal_m = std::clamp(host.mem_gb / 2, 3, max_m);
-    const int preset_perf_c = std::clamp((host.cores * 3) / 4, 2, max_c);
-    const int preset_perf_m = std::clamp((host.mem_gb * 3) / 4, 3, max_m);
-
-    char buf_bal[48], buf_perf[48], buf_max[48];
-    std::snprintf(buf_bal, sizeof(buf_bal), tr("Balanced (%dC / %dGB)"), preset_bal_c, preset_bal_m);
-    std::snprintf(buf_perf, sizeof(buf_perf), tr("High Perf \xE2\x98\x85 (%dC / %dGB)"), preset_perf_c, preset_perf_m);
-    std::snprintf(buf_max, sizeof(buf_max), tr("Host Max (%dC / %dGB)"), max_c, max_m);
-
-    const bool is_bal = (g_cores == preset_bal_c && g_mem == preset_bal_m);
-    const bool is_perf = (g_cores == preset_perf_c && g_mem == preset_perf_m);
-    const bool is_max = (g_cores == max_c && g_mem == max_m);
-
-    if (widgets::chip_button(buf_bal, is_bal)) {
-        g_cores = preset_bal_c;
-        g_mem = preset_bal_m;
-        app.set_alloc_pending(g_cores, g_mem, true);
-    }
-    ImGui::SameLine(0, 8.0f);
-    if (widgets::chip_button(buf_perf, is_perf)) {
-        g_cores = preset_perf_c;
-        g_mem = preset_perf_m;
-        app.set_alloc_pending(g_cores, g_mem, true);
-    }
-    ImGui::SameLine(0, 8.0f);
-    if (widgets::chip_button(buf_max, is_max)) {
-        g_cores = max_c;
-        g_mem = max_m;
-        app.set_alloc_pending(g_cores, g_mem, true);
-    }
-
     ImGui::Dummy(ImVec2(0, 14));
 
     // ── 3. Section: Virtual Machine Resources ──────────────────────────────

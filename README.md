@@ -9,7 +9,7 @@
   single native executable, with no runtime, no DLLs and no temp unpacking.
 </p>
 
-**[Download the latest release](https://github.com/realLLUKS/GameloopTurner/releases)**
+**[Download the latest release](https://github.com/CGRLabs/GameloopTurner/releases)**
 
 ---
 
@@ -121,8 +121,8 @@ marks the About entry with an amber dot.
 
 * The release is fetched from `api.github.com/repos/CGRLabs/GameloopTurner`.
 * The asset for this build is selected automatically: the setup exe when the
-  release attaches one directly, otherwise the portable exe for the compiled
-  variant (`GameLoopTuner-Beta.exe` / `GameLoopTuner-Hub.exe`).
+  release attaches one directly, otherwise the portable exe
+  (`GameLoopTuner-Beta.exe`).
 * Downloads are **verified against the SHA-256 digest the release API
   reports** before anything may run. No digest, no install — a candidate
   without one is skipped, never trusted. A mismatch deletes the download.
@@ -169,7 +169,7 @@ Requires Visual Studio 2022 or Build Tools with the *Desktop development with
 C++* workload, plus the Windows SDK and CMake ≥ 3.24.
 
 ```powershell
-git clone https://github.com/realLLUKS/GameloopTurner.git
+git clone https://github.com/CGRLabs/GameloopTurner.git
 cd GameloopTurner\native
 cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
 cmake --build build --config Release

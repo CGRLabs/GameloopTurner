@@ -24,11 +24,10 @@ GLT_TEST(FixesRegistry, contains_every_expected_key) {
     const auto& reg = registry();
 
     const fixes::Key expected[] = {
-        fixes::Key::FullChain, fixes::Key::Pin,     fixes::Key::FlatDmz,
-        fixes::Key::FlatBr,    fixes::Key::Blind,   fixes::Key::Scrub,
-        fixes::Key::Quarantine, fixes::Key::Unquarantine,
-        fixes::Key::HostsBlock, fixes::Key::HostsUnblock,
-        fixes::Key::Latency,   fixes::Key::NoFrameGen, fixes::Key::Priority,
+        fixes::Key::AutoSwitch,
+        fixes::Key::Latency,
+        fixes::Key::NoFrameGen,
+        fixes::Key::Priority,
     };
 
     for (fixes::Key k : expected) {
@@ -57,8 +56,8 @@ GLT_TEST(FixesRegistry, every_entry_has_label_and_why) {
 GLT_TEST(FixesRegistry, key_names_are_stable_strings) {
     // These names are written into tuner-journal.json, so changing one orphans
     // an existing user's journal entry.
-    CHECK_EQ(std::string(key_name(fixes::Key::FullChain)), std::string("fullchain"));
-    CHECK_EQ(std::string(key_name(fixes::Key::HostsBlock)), std::string("hostsblock"));
+    CHECK_EQ(std::string(key_name(fixes::Key::AutoSwitch)), std::string("autoswitch"));
+    CHECK_EQ(std::string(key_name(fixes::Key::Latency)), std::string("latency"));
     CHECK_EQ(std::string(key_name(fixes::Key::NoFrameGen)), std::string("noframegen"));
 }
 
@@ -69,7 +68,7 @@ GLT_TEST(FixesRegistry, exactly_one_starred_recommendation) {
     }
     // More than one "recommended" card is the same as recommending nothing.
     CHECK_EQ(stars, 1);
-    CHECK(fixes::find(fixes::Key::FullChain)->star);
+    CHECK(fixes::find(fixes::Key::AutoSwitch)->star);
 }
 
 GLT_TEST(FixesRegistry, page_split_covers_the_registry) {
@@ -131,10 +130,7 @@ GLT_TEST(NeedsClosed, db_writes_require_game_loop_closed) {
     // Copying Configs.db while the emulator holds a 1.3 MB WAL open produces a
     // database that is neither the backup nor the current state.
     const std::vector<fixes::Key> must_close = {
-        fixes::Key::FullChain, fixes::Key::Pin,    fixes::Key::FlatDmz,
-        fixes::Key::FlatBr,    fixes::Key::Blind,  fixes::Key::Scrub,
-        fixes::Key::Quarantine, fixes::Key::Unquarantine,
-        fixes::Key::Latency,   fixes::Key::NoFrameGen,
+        fixes::Key::AutoSwitch, fixes::Key::Latency, fixes::Key::NoFrameGen,
     };
     for (fixes::Key k : must_close) {
         if (!needs_gameloop_closed({k})) {
@@ -146,10 +142,9 @@ GLT_TEST(NeedsClosed, db_writes_require_game_loop_closed) {
 }
 
 GLT_TEST(NeedsClosed, live_process_and_hosts_fixes_do_not) {
-    // Priorities apply to RUNNING processes — requiring a close would make the
-    // fix impossible to use. Hosts is a file outside the emulator entirely.
-    const std::vector<fixes::Key> no_close = {
-        fixes::Key::Priority, fixes::Key::HostsBlock, fixes::Key::HostsUnblock};
+    // Priorities apply to RUNNING processes - requiring a close would make the
+    // fix impossible to use.
+    const std::vector<fixes::Key> no_close = {fixes::Key::Priority};
     for (fixes::Key k : no_close) {
         if (needs_gameloop_closed({k})) {
             ::glt::test::fail(__FILE__, __LINE__,

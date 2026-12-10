@@ -1,5 +1,9 @@
 # docs/targets/ — GameLoop variant support
 
+> **Status update:** the GameLoop Hub (TAC) variant has been **removed from the
+> tool**. The tuner now ships one build (Beta). The documents in this folder are
+> kept as research notes and are no longer a build target.
+
 This folder holds everything related to supporting **multiple GameLoop variants**
 in the tuner. Each subfolder/file documents one target variant and the work needed
 to make the tuner work against it.

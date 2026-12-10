@@ -77,7 +77,7 @@ std::string label(std::string_view key) {
         {"cores", "VM CPU cores"},
         {"mem_gb", "VM RAM (GB)"},
         {"lastmodeid", "Active keymap mode"},
-        {"flat_145_all", "Mode 145 layouts flat (0 rules)"},
+        {"flat_active_all", "Active-mode layouts flat (0 rules)"},
         {"flat_146", "BR landing blob flat (146/146)"},
         {"flat_531686", "DMZ landing blob flat (531686/1063553)"},
         {"clarity", "Clarity tier"},
@@ -129,10 +129,16 @@ Snapshot DriftMonitor::snapshot() const {
             // (keymap_data.unlogin.*): the official rows are trigger-guarded
             // and cannot drift, and the user blobs are what the engine
             // actually renders from after our writes.
-            bool flat_145 = true, flat_146 = true, flat_531686 = true;
+            bool flat_active = true, saw_active = false;
+            bool flat_146 = true, flat_531686 = true;
             try {
+                const std::string active_mode =
+                    keymaps::read_lastmodeid(con, paths::kPkg).value_or(std::string("145"));
                 for (const auto& s : keymaps::solutions(con, paths::kPkg)) {
-                    if (s.mode == "145" && s.rule_count != 0) flat_145 = false;
+                    if (s.mode == active_mode) {
+                        saw_active = true;
+                        if (s.rule_count != 0) flat_active = false;
+                    }
                     if (s.mode == "146" && s.sol == "146" && s.rule_count != 0) {
                         flat_146 = false;
                     }
@@ -144,7 +150,9 @@ Snapshot DriftMonitor::snapshot() const {
                 // A failed blob read means we cannot prove flatness. Leaving
                 // the keys absent avoids a false "drifted" alert.
             }
-            snap.set("flat_145_all", flat_145);
+            if (saw_active || flat_146 || flat_531686) {
+                snap.set("flat_active_all", saw_active && flat_active);
+            }
             snap.set("flat_146", flat_146);
             snap.set("flat_531686", flat_531686);
 

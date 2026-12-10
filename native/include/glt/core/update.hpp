@@ -10,9 +10,7 @@
 //      GitHub's API rejects requests without one. (The repository moved from
 //      realLLUKS to CGRLabs; the old name no longer resolves on the API.)
 //   2. Picks the asset for THIS build: the setup exe when the release attaches
-//      one directly, else the portable exe for the compiled variant
-//      (GameLoopTuner-Beta.exe / GameLoopTuner-Hub.exe — the current release
-//      workflow publishes per-variant exes and zips, not a bare setup).
+//      one directly, else the portable exe (GameLoopTuner-Beta.exe).
 //   3. Downloads it to a temp location, hashing SHA-256 while the bytes stream
 //      in (BCrypt), and REFUSES to install unless the hash matches the digest
 //      the release API reports. A release without a digest is treated as
@@ -69,7 +67,7 @@ struct SemVer {
 enum class Kind {
     None,       // valid release, but no asset usable by this build
     Installer,  // GameLoopTunerSetup.exe attached directly
-    Portable,   // the compiled variant's exe (GameLoopTuner-Beta/-Hub.exe)
+    Portable,   // the portable exe (GameLoopTuner-Beta.exe)
 };
 
 struct Release {
@@ -84,8 +82,8 @@ struct Release {
 };
 
 // Selects the usable asset from a /releases/latest JSON body. `variant_exe`
-// is the portable exe name matching the compiled variant ("GameLoopTuner-
-// Beta.exe"). Preference order: setup exe, variant exe. A candidate without
+// is the portable exe name this build publishes ("GameLoopTuner-Beta.exe").
+// Preference order: setup exe, portable exe. A candidate without
 // a digest is skipped, not trusted. Kind::None (with tag/page kept) when the
 // release is valid but nothing usable ships with it — the UI can still send
 // the user to the release page. nullopt only for an unusable body.
@@ -137,10 +135,9 @@ void cleanup_previous_update();
 [[nodiscard]] std::wstring running_exe_dir();
 
 // The well-known asset names. The setup is preferred when attached directly;
-// otherwise the updater takes the portable exe matching the compiled variant.
+// otherwise the updater takes the portable exe.
 inline constexpr const char* kSetupAsset = "GameLoopTunerSetup.exe";
 inline constexpr const char* kBetaExe = "GameLoopTuner-Beta.exe";
-inline constexpr const char* kHubExe = "GameLoopTuner-Hub.exe";
 
 // The repository this build updates itself from. CGRLabs is the current home;
 // the old realLLUKS name no longer resolves on the API (HTTP 404). Edit this

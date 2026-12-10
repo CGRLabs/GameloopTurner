@@ -4,6 +4,7 @@
 #include "glt/ui/sidebar.hpp"
 
 #include "glt/core/i18n.hpp"
+#include "glt/core/report.hpp"
 #include "glt/ui/fonts.hpp"
 #include "glt/ui/theme.hpp"
 #include "glt/ui/widgets.hpp"
@@ -34,12 +35,11 @@ struct NavItem {
 // what the Windows 11 look actually calls for.
 constexpr NavItem kNav[] = {
     {Page::Dashboard,   "Dashboard",            "\uE80F"}, // ViewAll
+    {Page::Keymaps,     "Keymap Fix",           "\uE8EC"}, // Keyboard
     {Page::Performance, "Performance",          "\uE945"}, // LightningBolt
-    {Page::Keymaps,     "Keymaps & Anti-Shake", "\uE8EC"}, // Keyboard
     {Page::VmPriority,  "VM & Priority",        "\uE713"}, // Settings
     {Page::Network,     "Network & Servers",    "\uE12B"}, // World
     {Page::Backups,     "Backups",              "\uE74E"}, // Save
-    {Page::BackupBundle,"Backup Bundle",        "\uE8B1"}, // Snapshot
     {Page::Logs,        "Diagnostics & Logs",   "\uE9D5"}, // Document
     {Page::About,       "About",                "\uE946"}, // Info
 };
@@ -106,13 +106,13 @@ void draw_sidebar(App& app) {
     // ── App Brand Header ───────────────────────────────────────────────────
     ImGui::PushFont(fonts::current().app_title);
     ImGui::PushStyleColor(ImGuiCol_Text, col(theme::kTextPrimary));
-    ImGui::TextUnformatted("CODM Optimizer");
+    ImGui::TextUnformatted("GameLoop Tuner");
     ImGui::PopStyleColor();
     ImGui::PopFont();
 
     ImGui::PushFont(fonts::current().small_text);
     ImGui::PushStyleColor(ImGuiCol_Text, col(theme::kTextDim));
-    ImGui::TextUnformatted("GameLoop Engine 4.4 / 7.1");
+    ImGui::Text("v%s  \xE2\x80\xA2  Windows 10/11", report::kVersion);
     ImGui::PopStyleColor();
     ImGui::PopFont();
 
@@ -129,79 +129,11 @@ void draw_sidebar(App& app) {
         }
     }
 
-    // ── Spacer: pushes the status stack to the bottom ──────────────────────
+    // ── Spacer: pushes the action stack to the bottom ──────────────────────
     const float remaining_y = ImGui::GetContentRegionAvail().y;
-    if (remaining_y > 180.0f) {
-        ImGui::Dummy(ImVec2(0, remaining_y - 180.0f));
+    if (remaining_y > 120.0f) {
+        ImGui::Dummy(ImVec2(0, remaining_y - 120.0f));
     }
-
-    // ── Status Widget Card ─────────────────────────────────────────────────
-    {
-        const auto& d = app.dashboard();
-        const bool running = !d.procs.empty();
-        const auto& alloc = d.alloc;
-
-        const float avail_w = ImGui::GetContentRegionAvail().x;
-        ImGui::PushStyleColor(ImGuiCol_ChildBg, col(theme::kBgCard));
-        ImGui::PushStyleColor(ImGuiCol_Border, col(theme::kBorder));
-        ImGui::PushStyleVar(ImGuiStyleVar_ChildRounding, theme::kCardRadius);
-        ImGui::PushStyleVar(ImGuiStyleVar_ChildBorderSize, 1.0f);
-        ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(10.0f, 8.0f));
-
-        ImGui::BeginChild("##sb_status_widget", ImVec2(avail_w, 0),
-                          ImGuiChildFlags_Borders | ImGuiChildFlags_AutoResizeY);
-
-        ImGui::PushFont(fonts::current().small_text);
-
-        // Line 1: GameLoop status
-        ImGui::PushStyleColor(ImGuiCol_Text, col(theme::kTextMuted));
-        ImGui::TextUnformatted(tr("GameLoop"));
-        ImGui::PopStyleColor();
-
-        ImGui::SameLine(avail_w - 95.0f);
-        if (running) {
-            widgets::status_dot(col(theme::kOk), 6.0f);
-            ImGui::SameLine();
-            ImGui::PushStyleColor(ImGuiCol_Text, col(theme::kOk));
-            char running_buf[48];
-            std::snprintf(running_buf, sizeof(running_buf), tr("Running (%u)"),
-                          static_cast<unsigned>(d.procs.front().pid));
-            ImGui::TextUnformatted(running_buf);
-            ImGui::PopStyleColor();
-        } else {
-            widgets::status_dot(col(theme::kNeutral), 6.0f);
-            ImGui::SameLine();
-            ImGui::PushStyleColor(ImGuiCol_Text, col(theme::kTextDim));
-            ImGui::TextUnformatted(tr("Not running"));
-            ImGui::PopStyleColor();
-        }
-
-        // Line 2: Registry sync
-        ImGui::PushStyleColor(ImGuiCol_Text, col(theme::kTextMuted));
-        ImGui::TextUnformatted(tr("VM Sync"));
-        ImGui::PopStyleColor();
-
-        ImGui::SameLine(avail_w - 95.0f);
-        char sync_buf[48];
-        const int c = alloc.cpu_cores.value_or(0);
-        const int m = alloc.memory_gb.value_or(0);
-        if (c > 0 || m > 0) {
-            std::snprintf(sync_buf, sizeof(sync_buf), "%d GB / %d C", m, c);
-        } else {
-            std::snprintf(sync_buf, sizeof(sync_buf), "%s", tr("unset"));
-        }
-        ImGui::PushStyleColor(ImGuiCol_Text, col(theme::kAccent));
-        ImGui::TextUnformatted(sync_buf);
-        ImGui::PopStyleColor();
-
-        ImGui::PopFont();
-        ImGui::EndChild();
-
-        ImGui::PopStyleVar(3);
-        ImGui::PopStyleColor(2);
-    }
-
-    ImGui::Dummy(ImVec2(0, 6));
 
     // ── Quick Launch Button ────────────────────────────────────────────────
     {

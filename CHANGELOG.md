@@ -7,6 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+* **The GameLoop Hub (TAC) variant was removed.** The tool now ships a single
+  build (`GameLoopTuner-Beta.exe`). The Hub-only sources, its test suite, the
+  first-launch variant selector and the variant persistence were deleted; the
+  Hub research notes remain under `docs/targets/` for reference.
+* **New keymap-generation notes** from a live install are documented in
+  `docs/14-current-keymap-system.md` (mode 13 "Smart key layout", the newer
+  `Configs.db` columns, and how Hub-style exports differ from what the current
+  engine accepts).
+
 ### Added
 
 * **Self-update from GitHub Releases.** One silent check per launch against

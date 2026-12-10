@@ -236,23 +236,26 @@ std::vector<Check> run_version_checks() {
                            "GameLoop Version not found under HKLM"));
     }
 
-    // Compare HKLM (the canonical installer version) against validated builds.
-    // A mismatch does NOT fail preflight — the fixes are structural and may
-    // still apply — but a Warn tells the user this build hasn't been validated.
-    if (!hklm_ver.empty()) {
+    // Compare the actual app BUILD (HKCU\...\GameLoop\Version, e.g. 7.0.176.0)
+    // against validated builds. HKLM's Version is the INSTALLER version
+    // (7.0.19.05) - comparing that would warn on every install forever.
+    // A mismatch does NOT fail preflight: the fixes are structural and may
+    // still apply, but a Warn tells the user this build hasn't been validated.
+    if (!hkcu_ver.empty()) {
         const bool known = std::any_of(validated_gameloop_versions().begin(),
                                        validated_gameloop_versions().end(),
                                        [&](const std::string& v) {
-                                           return str::iequals(v, str::to_utf8(hklm_ver));
+                                           return str::iequals(v, str::to_utf8(hkcu_ver));
                                        });
         if (!known) {
             out.push_back(make("GameLoop version validated", Status::Warn,
-                               "running GameLoop " + str::to_utf8(hklm_ver) +
+                               "running GameLoop " + str::to_utf8(hkcu_ver) +
                                    " - keymap fix assumptions (schema, Tex ids, mode ids) "
-                                   "were reverse-engineered against 7.0.167.0"));
+                                   "were reverse-engineered against older builds; attach "
+                                   "the diagnostic report if something looks off"));
         } else {
             out.push_back(make("GameLoop version validated", Status::Ok,
-                               "running GameLoop " + str::to_utf8(hklm_ver) +
+                               "running GameLoop " + str::to_utf8(hkcu_ver) +
                                    " - validated build"));
         }
     }
@@ -261,7 +264,7 @@ std::vector<Check> run_version_checks() {
 }
 
 const std::vector<std::string>& validated_gameloop_versions() {
-    static const std::vector<std::string> kVersions = {"7.0.167.0"};
+    static const std::vector<std::string> kVersions = {"7.0.167.0", "7.0.176.0"};
     return kVersions;
 }
 

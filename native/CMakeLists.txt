@@ -1,10 +1,9 @@
 # ─────────────────────────────────────────────────────────────────────────────
 # GameLoop Tuner — native C++20 build
 #
-# Target: two standalone variant .exe files with zero external DLL dependencies
-# (Beta + Hub/TAC). Static CRT (/MT) + LTCG + size-optimised codegen keeps each
-# in the ~1.5 MB budget. Admin rights are requested by the embedded manifest,
-# not at runtime.
+# Target: one standalone .exe with zero external DLL dependencies.
+# Static CRT (/MT) + LTCG + size-optimised codegen keeps it in the ~2 MB budget.
+# Admin rights are requested by the embedded manifest, not at runtime.
 # ─────────────────────────────────────────────────────────────────────────────
 cmake_minimum_required(VERSION 3.24)
 
@@ -166,34 +165,17 @@ target_compile_options(glt_imgui PRIVATE /W1)
 add_library(glt_json INTERFACE)
 target_include_directories(glt_json SYSTEM INTERFACE "${json_SOURCE_DIR}/include")
 
-# ── Variant selection ────────────────────────────────────────────────────────
+# ── Source sets ──────────────────────────────────────────────────────────────
 #
-# Two builds, two binaries (docs/targets/README.md, beta/PLAN.md, hub/PLAN.md):
-#
-#   GLT_TARGET_BETA  -> GameLoopTuner-Beta.exe   (the original validated target)
-#   GLT_TARGET_HUB   -> GameLoopTuner-Hub.exe    (the multi-app Arena/TAC build)
-#
-# Both default ON so a plain `cmake -S native -B build` produces both binaries.
-# The macro is PUBLIC on the core library, so the executable AND the tests that
-# link it inherit exactly one variant define. The Beta library keeps the name
-# `glt_core` so the existing Beta test target is untouched.
-option(GLT_TARGET_BETA "Build the GameLoop Beta variant" ON)
-option(GLT_TARGET_HUB  "Build the GameLoop Hub (TAC) variant" ON)
+# One product, one build: the GameLoop Beta target. The GameLoop Hub (TAC)
+# variant was removed from the tool; its research notes stay under docs/targets.
 
-if(NOT GLT_TARGET_BETA AND NOT GLT_TARGET_HUB)
-    message(FATAL_ERROR
-        "At least one variant is required: enable GLT_TARGET_BETA and/or GLT_TARGET_HUB.")
-endif()
-
-# UI/scaffolding, compiled once per variant. Provably identical across variants:
-# it only reads App state and calls into the variant-specific core modules.
 set(GLT_UI_SOURCES
     src/ui/theme.cpp
     src/ui/fonts.cpp
     src/ui/widgets.cpp
     src/ui/app.cpp
     src/ui/sidebar.cpp
-    src/ui/variant_picker.cpp
     src/ui/page_dashboard.cpp
     src/ui/page_keymaps.cpp
     src/ui/page_performance.cpp
@@ -204,11 +186,7 @@ set(GLT_UI_SOURCES
     src/ui/page_logs.cpp
     src/ui/page_about.cpp)
 
-# Core files whose behaviour the report marks SAME on Hub, so they are reused
-# verbatim rather than duplicated (docs/targets/hub/PLAN.md: db/keymaps logic,
-# registry, hosts). variant.cpp is shared but reads the build macro, so it is
-# compiled per-variant like everything else here.
-set(GLT_CORE_SHARED
+set(GLT_CORE_SOURCES
     src/core/strings.cpp
     src/core/log.cpp
     src/core/i18n.cpp
@@ -226,25 +204,13 @@ set(GLT_CORE_SHARED
     src/core/report.cpp
     src/core/db.cpp
     src/core/keymaps.cpp
-    src/core/variant.cpp)
-
-# Anything touching SQL / paths / procs / perf gets a per-variant file, never an
-# #ifdef (README: "Prefer SEPARATE files ... Duplicate code is acceptable").
-set(GLT_CORE_BETA_VARIANT
     src/core/paths.cpp
     src/core/procs.cpp
     src/core/perf.cpp
     src/core/fixes.cpp)
 
-set(GLT_CORE_HUB_VARIANT
-    src/core/paths_hub.cpp
-    src/core/procs_hub.cpp
-    src/core/perf_hub.cpp
-    src/core/keymaps_hub.cpp
-    src/core/fixes_hub.cpp)
-
-# Applies the shared include dirs, defines and system libs to a variant core.
-function(glt_configure_variant target macro)
+# Applies the shared include dirs, defines and system libs to the core library.
+function(glt_configure_core target)
     target_include_directories(${target} PUBLIC
         "${CMAKE_CURRENT_SOURCE_DIR}/include")
     target_include_directories(${target} SYSTEM PUBLIC
@@ -267,8 +233,7 @@ function(glt_configure_variant target macro)
         # Single source of truth for the version: project(... VERSION ...). The
         # installer already gets the same define; report::kVersion and the
         # update check read it so a release cannot ship two disagreeing numbers.
-        GLT_VERSION="${PROJECT_VERSION}.beta"
-        ${macro})
+        GLT_VERSION="${PROJECT_VERSION}.beta")
 
     target_link_libraries(${target} PUBLIC
         glt_sqlite3
@@ -285,26 +250,14 @@ function(glt_configure_variant target macro)
 endfunction()
 
 # ── Core library (everything except WinMain) so the tests can link it ───────
-if(GLT_TARGET_BETA)
-    add_library(glt_core STATIC
-        ${GLT_CORE_SHARED}
-        ${GLT_UI_SOURCES}
-        ${GLT_CORE_BETA_VARIANT})
-    glt_configure_variant(glt_core GLT_TARGET_BETA)
-endif()
+add_library(glt_core STATIC
+    ${GLT_CORE_SOURCES}
+    ${GLT_UI_SOURCES})
+glt_configure_core(glt_core)
 
-if(GLT_TARGET_HUB)
-    add_library(glt_core_hub STATIC
-        ${GLT_CORE_SHARED}
-        ${GLT_UI_SOURCES}
-        ${GLT_CORE_HUB_VARIANT})
-    glt_configure_variant(glt_core_hub GLT_TARGET_HUB)
-endif()
-
-# ── The executables ──────────────────────────────────────────────────────────
+# ── The executable ──────────────────────────────────────────────────────────
 #
-# One executable per enabled variant. Both embed the same icon/manifest .rc and
-# differ only in which core library they link and the output name.
+# One app, embedding the icon/manifest .rc.
 function(glt_add_app target core out_name)
     add_executable(${target} WIN32
         src/main.cpp
@@ -347,13 +300,7 @@ function(glt_add_app target core out_name)
     endif()
 endfunction()
 
-if(GLT_TARGET_BETA)
-    glt_add_app(GameLoopTunerBeta  glt_core     "GameLoopTuner-Beta")
-endif()
-
-if(GLT_TARGET_HUB)
-    glt_add_app(GameLoopTunerHub   glt_core_hub "GameLoopTuner-Hub")
-endif()
+glt_add_app(GameLoopTunerBeta glt_core "GameLoopTuner-Beta")
 
 # ── Installer ──────────────────────────────────────────────────────────────────
 # GameLoopTunerSetup.exe — a deliberately separate, minimal target.
@@ -422,19 +369,13 @@ if(GLT_BUILD_TESTS)
 endif()
 
 # ── Install ──────────────────────────────────────────────────────────────────
-if(GLT_TARGET_BETA)
-    install(TARGETS GameLoopTunerBeta RUNTIME DESTINATION .)
-endif()
-if(GLT_TARGET_HUB)
-    install(TARGETS GameLoopTunerHub RUNTIME DESTINATION .)
-endif()
+install(TARGETS GameLoopTunerBeta RUNTIME DESTINATION .)
 if(GLT_BUILD_INSTALLER)
     install(TARGETS GLTSetup RUNTIME DESTINATION .)
 endif()
 
 message(STATUS "GameLoop Tuner ${PROJECT_VERSION}")
 message(STATUS "  build type : ${CMAKE_BUILD_TYPE}")
-message(STATUS "  variants   : Beta=${GLT_TARGET_BETA} Hub=${GLT_TARGET_HUB}")
 message(STATUS "  imgui      : ${IMGUI_VERSION}")
 message(STATUS "  sqlite3    : ${SQLITE_VERSION}")
 message(STATUS "  json       : ${JSON_VERSION}")

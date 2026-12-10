@@ -26,17 +26,9 @@ namespace {
 // The app version, from the build (single source of truth: project VERSION).
 std::string report_version() { return GLT_VERSION; }
 
-// The portable exe name that matches THIS build's variant. The GLT_TARGET_*
-// macros are public defines on the variant core, so this resolves per binary.
-const char* compiled_variant_exe() {
-#if defined(GLT_TARGET_HUB)
-    return kHubExe;
-#elif defined(GLT_TARGET_BETA)
-    return kBetaExe;
-#else
-#error "Build must define exactly one of GLT_TARGET_BETA / GLT_TARGET_HUB (see native/CMakeLists.txt)"
-#endif
-}
+// The portable exe name this build publishes. With the Hub variant removed
+// there is exactly one build, so the asset name is fixed.
+const char* compiled_variant_exe() { return kBetaExe; }
 
 // ── WinHTTP session helper ───────────────────────────────────────────────────
 //

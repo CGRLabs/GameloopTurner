@@ -148,6 +148,19 @@ struct ModeInfo {
 // These are the scene→mode jumps the Tex templates feed.
 [[nodiscard]] std::vector<std::string> jump_tags(const db::Connection& con, std::string_view pkg);
 
+// Tex ids that can jump the engine OUT of `active_mode`: every <Switch> in
+// offcial_config2 whose ModeID differs from `active_mode`, as
+// 10000 + TextureId, PLUS its 20000-offset twin (the engine matches the 30xxx
+// series as a second binding for the same switch - blinding only the primary
+// left BR firing in live testing).
+//
+// This is the dynamic replacement for a hardcoded Tex list: it follows the
+// engine's own jump table, so a GameLoop update that renumbers the triggers is
+// handled automatically. Empty when the table carries no ModeID attributes
+// (older builds) - callers should fall back to the known fixed ids then.
+[[nodiscard]] std::vector<int> jump_tex_ids(const db::Connection& con, std::string_view pkg,
+                                            std::string_view active_mode);
+
 // The raw <Switch …> elements, for the diagnostic report.
 [[nodiscard]] std::vector<std::string> jump_tags_detail(const db::Connection& con,
                                                         std::string_view pkg);
@@ -225,6 +238,16 @@ struct TexMatch {
 // GameLoop raises "Resmi yapilandirma degerleri degistirilemez." on them.
 [[nodiscard]] db::Op set_user_blob_op(std::string_view pkg, std::string_view mode,
                                        std::string_view sol, std::string_view blob);
+
+// ── Hub → current-generation export conversion ─────────────────────────────
+
+// Converts a Hub-style keymap export (mp.txt / br.txt) into the format the
+// current GameLoop build accepts, using a current export (betakey.txt) as the
+// structural template: the template's envelope (mode id, StartInfo, switch
+// dictionary) is kept and only the <KeyMapSolution> element is swapped in.
+// Returns nullopt when either document has no KeyMapSolution.
+[[nodiscard]] std::optional<std::string> convert_hub_export(std::string_view hub_xml,
+                                                            std::string_view template_xml);
 
 // ── Drift report ─────────────────────────────────────────────────────────────
 

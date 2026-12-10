@@ -44,8 +44,16 @@
 #include "imgui.h"
 
 #include "glt/core/log.hpp"
+#include "glt/core/backups.hpp"
+#include "glt/core/db.hpp"
+#include "glt/core/keymaps.hpp"
+#include "glt/core/perf.hpp"
 #include "glt/core/paths.hpp"
+#include "glt/core/preflight.hpp"
+#include "glt/core/registry.hpp"
 #include "glt/core/report.hpp"
+
+#include <nlohmann/json.hpp>
 #include "glt/core/strings.hpp"
 #include "glt/core/update.hpp"
 #include "glt/ui/app.hpp"
@@ -54,7 +62,6 @@
 #include "glt/ui/pages.hpp"
 #include "glt/ui/sidebar.hpp"
 #include "glt/ui/theme.hpp"
-#include "glt/ui/variant_picker.hpp"
 #include "glt/ui/widgets.hpp"
 
 // imgui_impl_win32.h keeps the WndProc declaration inside `#if 0` in 1.91.x:
@@ -410,17 +417,12 @@ void render_frame(glt::ui::App& app) {
         case glt::ui::Page::VmPriority:  glt::ui::draw_vm_priority(app); break;
         case glt::ui::Page::Network:     glt::ui::draw_network(app);     break;
         case glt::ui::Page::Backups:     glt::ui::draw_backups(app);     break;
-        case glt::ui::Page::BackupBundle: glt::ui::draw_backup_bundle(app); break;
         case glt::ui::Page::Logs:        glt::ui::draw_logs(app);        break;
         case glt::ui::Page::About:       glt::ui::draw_about(app);       break;
     }
 
     // Opened while the host window is the current one, so the modal dims only
     // this window rather than something with no parent at all.
-    //
-    // The first-launch variant picker is drawn first: it is modal, so nothing
-    // else can be interacted with until the user answers it exactly once.
-    glt::ui::draw_variant_picker(app);
     draw_modal(app);
 
     // Floating toast notification at bottom right corner
@@ -637,8 +639,10 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, LPWSTR, int) {
             bool cli_mode = false;
             std::wstring cmd;
             std::wstring bundle_path;
+            std::wstring convert_in, convert_template, convert_out;
             std::string title;
             bool dry_run = false;
+            bool json_out = false;
             bool apply_configs = true;
             bool apply_smk = true;
             bool apply_registry = true;
@@ -654,6 +658,9 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, LPWSTR, int) {
                 } else if (a == L"--list-backups") {
                     cli_mode = true;
                     cmd = L"list-backups";
+                } else if (a == L"--diagnose") {
+                    cli_mode = true;
+                    cmd = L"diagnose";
                 } else if (a == L"--create-bundle") {
                     cli_mode = true;
                     cmd = L"create-bundle";
@@ -668,8 +675,16 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, LPWSTR, int) {
                     cli_mode = true;
                     cmd = L"apply-bundle";
                     if (i + 1 < args.size()) bundle_path = args[++i];
+                } else if (a == L"--convert-keymap") {
+                    cli_mode = true;
+                    cmd = L"convert-keymap";
+                    if (i + 1 < args.size()) convert_in = args[++i];
+                    if (i + 1 < args.size()) convert_template = args[++i];
+                    if (i + 1 < args.size()) convert_out = args[++i];
                 } else if (a == L"--dry-run") {
                     dry_run = true;
+                } else if (a == L"--json") {
+                    json_out = true;
                 } else if (a == L"--no-configs") {
                     apply_configs = false;
                 } else if (a == L"--no-smk") {
@@ -713,19 +728,323 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, LPWSTR, int) {
                     }
                 };
 
+                // ── --diagnose: read-only snapshot of everything the tool
+                //    discovers. For validating an install, for bug reports, and
+                //    for agents driving the tuner headlessly. Never writes to
+                //    GameLoop, so it is safe while the game is running.
+                if (cmd == L"diagnose") {
+                    // Machine-readable form for the Node/UI frontend. The
+                    // human-readable text below is kept for terminals and CI.
+                    if (json_out) {
+                        using json = nlohmann::json;
+                        json j;
+                        j["version"] = glt::report::kVersion;
+
+                        auto& jp = j["paths"];
+                        auto put = [](json& node, const char* key, const std::wstring& v) {
+                            node[key] = v.empty() ? json(nullptr) : json(glt::str::to_utf8(v));
+                        };
+                        put(jp, "install_root", glt::paths::install_root());
+                        put(jp, "version_dir", glt::paths::app_version_dir());
+                        put(jp, "adb", glt::paths::adb_exe());
+                        put(jp, "ano_tmp", glt::paths::ano_tmp_dir());
+                        put(jp, "ano_tmp_quarantine", glt::paths::ano_tmp_quarantine_dir());
+                        put(jp, "configs_db", glt::paths::appdata_db());
+                        put(jp, "smk_conf", glt::paths::smk_conf());
+                        put(jp, "temp_dir", glt::paths::temp_dir());
+
+                        {
+                            const auto pf = glt::preflight::run();
+                            auto& jpf = j["preflight"];
+                            jpf["overall"] = pf.overall == glt::preflight::Status::Ok
+                                                 ? "ok"
+                                                 : (pf.overall == glt::preflight::Status::Warn
+                                                        ? "warn"
+                                                        : "fail");
+                            jpf["summary"] = pf.summary_line();
+                            jpf["checks"] = json::array();
+                            for (const auto& c : pf.checks) {
+                                jpf["checks"].push_back(
+                                    {{"name", c.name},
+                                     {"status", c.status == glt::preflight::Status::Ok
+                                                    ? "ok"
+                                                    : (c.status == glt::preflight::Status::Warn
+                                                           ? "warn"
+                                                           : "fail")},
+                                     {"detail", c.detail}});
+                            }
+                        }
+
+                        auto& jk = j["keymap"];
+                        const std::wstring diag_db = glt::paths::appdata_db();
+                        if (diag_db.empty()) {
+                            jk["error"] = "Configs.db not found";
+                        } else {
+                            try {
+                                glt::db::Connection con(diag_db, 5000);
+                                const auto dr = glt::keymaps::drift_report(con, glt::paths::kPkg);
+                                jk["lastmodeid"] =
+                                    dr.lastmodeid ? json(*dr.lastmodeid) : json(nullptr);
+                                jk["recentlyused"] =
+                                    dr.recentlyused ? json(*dr.recentlyused) : json(nullptr);
+                                jk["solutions"] = json::array();
+                                for (const auto& s :
+                                     glt::keymaps::solutions(con, glt::paths::kPkg)) {
+                                    jk["solutions"].push_back({{"mode", s.mode},
+                                                               {"solution", s.sol},
+                                                               {"name", s.name},
+                                                               {"rules", s.rule_count}});
+                                }
+                                jk["jump_mode_ids"] =
+                                    glt::keymaps::jump_tags(con, glt::paths::kPkg);
+                                jk["clarity"] =
+                                    glt::perf::current_clarity(con, glt::paths::kPkg);
+                                jk["local_user_config"] =
+                                    glt::perf::local_user_config_raw(con, glt::paths::kPkg);
+                                jk["host_config"] =
+                                    glt::perf::host_config_raw(con, glt::paths::kPkg);
+                            } catch (const std::exception& e) {
+                                jk["error"] = e.what();
+                            }
+                        }
+
+                        {
+                            const auto a = glt::reg::perf_allocation();
+                            auto num = [](const glt::reg::RegValue& v) {
+                                return v ? json(*v) : json(nullptr);
+                            };
+                            auto& jr = j["registry"];
+                            jr["cpu_cores"] = num(a.cpu_cores);
+                            jr["memory_gb"] = num(a.memory_gb);
+                            jr["performance_mode"] = num(a.performance_mode);
+                            jr["render_mode"] = num(a.render_mode);
+                            jr["render_mode_label"] =
+                                glt::str::to_utf8(glt::reg::render_mode_label(a.render_mode));
+                            jr["render_user_type"] = num(a.render_user_type);
+                        }
+
+                        {
+                            auto& jb = j["backups"];
+                            jb["entries"] = json::array();
+                            for (const auto& b : glt::backups::list_backups(diag_db)) {
+                                jb["entries"].push_back(
+                                    {{"filename", glt::str::to_utf8(b.filename)},
+                                     {"kind", b.kind},
+                                     {"bytes", b.bytes},
+                                     {"path", glt::str::to_utf8(b.path)}});
+                            }
+                            jb["count"] = jb["entries"].size();
+                        }
+
+                        {
+                            auto& js = j["smk_file"];
+                            const std::wstring smk = glt::paths::smk_conf();
+                            js["found"] = !smk.empty();
+                            if (!smk.empty()) {
+                                js["path"] = glt::str::to_utf8(smk);
+                                js["readonly"] = glt::str::is_readonly(smk);
+                                std::string text;
+                                if (glt::str::read_file(smk, text)) {
+                                    const auto ids = glt::keymaps::tex_ids_in_text(text);
+                                    js["template_count"] = ids.size();
+                                    js["jump_related_present"] = json::array();
+                                    for (const int id :
+                                         {10004, 10012, 10020, 10022, 10046, 30004, 30046}) {
+                                        if (std::find(ids.begin(), ids.end(), id) != ids.end()) {
+                                            js["jump_related_present"].push_back(id);
+                                        }
+                                    }
+                                } else {
+                                    js["error"] = "unreadable";
+                                }
+                            }
+                        }
+
+                        tee(j.dump(2) + "\n");
+                        ::FreeConsole();
+                        return 0;
+                    }
+
+                    auto out = [&](const std::string& s) { tee(s + "\n"); };
+                    auto path_line = [&](const char* label, const std::wstring& v) {
+                        out(std::string("  ") + label + ": " +
+                            (v.empty() ? std::string("NOT FOUND") : glt::str::to_utf8(v)));
+                    };
+
+                    out(std::string("GameLoop Tuner diagnose v") + glt::report::kVersion);
+                    out("");
+                    out("[paths]");
+                    path_line("install root", glt::paths::install_root());
+                    path_line("version dir", glt::paths::app_version_dir());
+                    path_line("adb", glt::paths::adb_exe());
+                    path_line("ano_tmp", glt::paths::ano_tmp_dir());
+                    path_line("ano_tmp_quarantine", glt::paths::ano_tmp_quarantine_dir());
+                    path_line("Configs.db", glt::paths::appdata_db());
+                    path_line("smk.conf", glt::paths::smk_conf());
+                    path_line("temp dir", glt::paths::temp_dir());
+
+                    out("");
+                    out("[preflight]");
+                    {
+                        const auto pf = glt::preflight::run();
+                        const char* overall = pf.overall == glt::preflight::Status::Ok
+                                                  ? "OK"
+                                                  : (pf.overall == glt::preflight::Status::Warn
+                                                         ? "WARN"
+                                                         : "FAIL");
+                        out(std::string("  overall: ") + overall + " (" +
+                            pf.summary_line() + ")");
+                        for (const auto& c : pf.checks) {
+                            const char* st = c.status == glt::preflight::Status::Ok
+                                                 ? "ok"
+                                                 : (c.status == glt::preflight::Status::Warn
+                                                        ? "warn"
+                                                        : "fail");
+                            out(std::string("  ") + st + " " + c.name +
+                                (c.detail.empty() ? "" : ": " + c.detail));
+                        }
+                    }
+
+                    const std::wstring diag_db = glt::paths::appdata_db();
+                    out("");
+                    out("[keymap]");
+                    if (diag_db.empty()) {
+                        out("  Configs.db not found");
+                    } else {
+                        try {
+                            glt::db::Connection con(diag_db, 5000);
+                            const auto dr = glt::keymaps::drift_report(con, glt::paths::kPkg);
+                            out("  lastmodeid: " + dr.lastmodeid.value_or("?"));
+                            out("  recentlyused: " + dr.recentlyused.value_or("?"));
+                            for (const auto& s :
+                                 glt::keymaps::solutions(con, glt::paths::kPkg)) {
+                                out("  mode " + s.mode + " sol " + s.sol + " '" + s.name +
+                                    "' rules=" + std::to_string(s.rule_count));
+                            }
+                            const auto jumps =
+                                glt::keymaps::jump_tags(con, glt::paths::kPkg);
+                            out("  jump ModeIDs (" + std::to_string(jumps.size()) + "):");
+                            for (const auto& j : jumps) out("    " + j);
+                            out("  clarity: " +
+                                std::to_string(
+                                    glt::perf::current_clarity(con, glt::paths::kPkg)));
+                            out("  local_user_config: " +
+                                glt::perf::local_user_config_raw(con, glt::paths::kPkg));
+                            out("  host_config: " +
+                                glt::perf::host_config_raw(con, glt::paths::kPkg));
+                        } catch (const std::exception& e) {
+                            out(std::string("  db error: ") + e.what());
+                        }
+                    }
+
+                    out("");
+                    out("[registry]");
+                    {
+                        const auto a = glt::reg::perf_allocation();
+                        auto num = [](const glt::reg::RegValue& v) {
+                            return v ? std::to_string(*v) : std::string("unset");
+                        };
+                        out("  PerformanceCpuCoreNum: " + num(a.cpu_cores));
+                        out("  PerformanceMemoryGb : " + num(a.memory_gb));
+                        out("  PerformanceMode     : " + num(a.performance_mode));
+                        out("  RenderMode          : " + num(a.render_mode) + " (" +
+                            glt::str::to_utf8(glt::reg::render_mode_label(a.render_mode)) + ")");
+                        out("  RenderUserType      : " + num(a.render_user_type));
+                    }
+
+                    out("");
+                    out("[backups]");
+                    {
+                        const auto list = glt::backups::list_backups(diag_db);
+                        out("  " + std::to_string(list.size()) + " backup(s)");
+                        for (const auto& b : list) {
+                            out("  " + glt::str::to_utf8(b.filename) + " (" + b.kind +
+                                ", " + std::to_string(b.bytes) + " B)");
+                        }
+                    }
+
+                    out("");
+                    out("[smk.conf file]");
+                    {
+                        const std::wstring smk = glt::paths::smk_conf();
+                        if (smk.empty()) {
+                            out("  not found");
+                        } else {
+                            std::string text;
+                            if (glt::str::read_file(smk, text)) {
+                                const auto ids = glt::keymaps::tex_ids_in_text(text);
+                                out("  " + std::to_string(ids.size()) +
+                                    " Tex templates, readonly=" +
+                                    (glt::str::is_readonly(smk) ? "yes" : "no"));
+                                std::string present;
+                                for (const int id : {10004, 10012, 10020, 10022, 10046, 30004,
+                                                     30046}) {
+                                    if (std::find(ids.begin(), ids.end(), id) != ids.end()) {
+                                        if (!present.empty()) present += ",";
+                                        present += std::to_string(id);
+                                    }
+                                }
+                                out("  jump-related present: " +
+                                    (present.empty() ? std::string("none") : present));
+                            } else {
+                                out("  unreadable");
+                            }
+                        }
+                    }
+
+                    ::FreeConsole();
+                    return 0;
+                }
+
+                // ── --convert-keymap: pure file conversion, no App needed.
+                if (cmd == L"convert-keymap") {
+                    int code = 0;
+                    if (convert_in.empty() || convert_template.empty() ||
+                        convert_out.empty()) {
+                        werr("FAILED: --convert-keymap requires <hub.txt> <template.txt> "
+                             "<out.txt>\n");
+                        code = 1;
+                    } else {
+                        std::string hub, tpl;
+                        if (!glt::str::read_file(convert_in, hub) ||
+                            !glt::str::read_file(convert_template, tpl)) {
+                            werr("FAILED: could not read the input files\n");
+                            code = 1;
+                        } else if (auto converted =
+                                       glt::keymaps::convert_hub_export(hub, tpl)) {
+                            if (glt::str::write_file(convert_out, *converted)) {
+                                tee("OK: wrote " + glt::str::to_utf8(convert_out) + " (" +
+                                    std::to_string(converted->size()) + " bytes)\n");
+                            } else {
+                                werr("FAILED: could not write the output file\n");
+                                code = 1;
+                            }
+                        } else {
+                            werr("FAILED: no <KeyMapSolution> found in the input or "
+                                 "template\n");
+                            code = 1;
+                        }
+                    }
+                    ::FreeConsole();
+                    return code;
+                }
+
                 glt::ui::App app;
                 app.startup();
-
                 int exit_code = 0;
                 if (cmd == L"help") {
                     tee("GameLoop Tuner CLI (v1.2.0.beta)\nUsage:\n");
                     tee("  --help                              show this help\n");
                     tee("  --version                           print version\n");
                     tee("  --list-backups                      list existing backups\n");
+                    tee("  --diagnose                          read-only install snapshot\n");
+                    tee("      --json                          machine-readable output\n");
                     tee("  --create-bundle <path> [--title <t>]  capture all settings to .gltbak\n");
                     tee("  --open-bundle <path>                load and preview a .gltbak\n");
                     tee("  --apply-bundle <path> [--dry-run]\n");
                     tee("      [--no-configs] [--no-smk] [--no-registry]\n");
+                    tee("  --convert-keymap <hub.txt> <template.txt> <out.txt>\n");
+                    tee("                                      convert a Hub keymap export to this build's format\n");
                 } else if (cmd == L"version") {
                     tee("1.2.0.beta\n");
                 } else if (cmd == L"list-backups") {

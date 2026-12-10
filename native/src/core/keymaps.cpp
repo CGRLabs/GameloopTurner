@@ -432,6 +432,63 @@ std::vector<std::string> jump_tags(const db::Connection& con, std::string_view p
     return out;
 }
 
+namespace {
+
+// Value of one attribute in a tag, or "" when absent.
+std::string tag_attr(std::string_view tag, std::string_view name) {
+    const std::string needle = std::string(name) + "=\"";
+    const auto k = tag.find(needle);
+    if (k == std::string_view::npos) return {};
+    const std::size_t v = k + needle.size();
+    const auto e = tag.find('"', v);
+    if (e == std::string_view::npos) return {};
+    return std::string(tag.substr(v, e - v));
+}
+
+} // namespace
+
+std::vector<int> jump_tex_ids(const db::Connection& con, std::string_view pkg,
+                              std::string_view active_mode) {
+    std::vector<int> ids;
+
+    std::vector<db::Value> params;
+    params.emplace_back(official_config_key(pkg));
+    const auto v = con.query_one(
+        "SELECT value1 FROM key_map_configs_cache_official WHERE key=?", params);
+    if (!v || v->is_null()) return ids;
+
+    const std::string xml = v->as_text();
+    std::size_t pos = 0;
+    while (true) {
+        const auto hit = xml.find("<Switch ", pos);
+        if (hit == std::string::npos) break;
+        const auto end = xml.find('>', hit);
+        if (end == std::string::npos) break;
+        const std::string_view tag(xml.data() + hit, end - hit + 1);
+        pos = end + 1;
+
+        const std::string mode = tag_attr(tag, "ModeID");
+        if (mode.empty() || mode == active_mode) continue;
+
+        const std::string tid = tag_attr(tag, "TextureId");
+        if (tid.empty()) continue;
+        int tex = 0;
+        try {
+            tex = std::stoi(tid);
+        } catch (...) {
+            continue;
+        }
+        if (tex <= 0) continue;
+
+        ids.push_back(10000 + tex);        // primary series
+        ids.push_back(30000 + tex);        // 30xxx twin, a second binding
+    }
+
+    std::sort(ids.begin(), ids.end());
+    ids.erase(std::unique(ids.begin(), ids.end()), ids.end());
+    return ids;
+}
+
 std::vector<std::string> jump_tags_detail(const db::Connection& con, std::string_view pkg) {
     std::vector<std::string> out;
 
@@ -648,6 +705,44 @@ db::Op set_user_blob_op(std::string_view pkg, std::string_view mode, std::string
     op.params = {blob_key(pkg, mode, sol), std::string(blob)};
     op.describe = "write user blob " + std::string(mode) + "/" + std::string(sol);
     return op;
+}
+
+std::optional<std::string> convert_hub_export(std::string_view hub_xml,
+                                              std::string_view template_xml) {
+    const std::string hub(hub_xml);
+    const std::string tpl(template_xml);
+    constexpr std::string_view kClose = "</KeyMapSolution>";
+
+    const auto hs = hub.find("<KeyMapSolution");
+    const auto he = hub.rfind(kClose);
+    const auto ts = tpl.find("<KeyMapSolution");
+    const auto te = tpl.rfind(kClose);
+    if (hs == std::string::npos || he == std::string::npos || ts == std::string::npos ||
+        te == std::string::npos) {
+        return std::nullopt;
+    }
+
+    const std::string sol = hub.substr(hs, (he - hs) + kClose.size());
+    std::string out = tpl.substr(0, ts) + sol + tpl.substr(te + kClose.size());
+
+    // Keep the template's line-ending convention: the GameLoop importer reads
+    // this as text and the exports are CRLF on Windows.
+    if (tpl.find("\r\n") != std::string::npos) {
+        std::string tmp;
+        tmp.reserve(out.size() + out.size() / 20);
+        for (const char c : out) {
+            if (c == '\r') continue;
+            if (c == '\n') tmp += "\r\n";
+            else tmp.push_back(c);
+        }
+        out.swap(tmp);
+    }
+
+    // Preserve a UTF-8 BOM if the template had one (never double it).
+    const std::string bom("\xEF\xBB\xBF");
+    if (tpl.rfind(bom, 0) == 0 && out.rfind(bom, 0) != 0) out = bom + out;
+
+    return out;
 }
 
 DriftReport drift_report(const db::Connection& con, std::string_view pkg) {

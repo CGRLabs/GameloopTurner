@@ -75,7 +75,7 @@ bool load_table(const std::string& code) {
     return true;
 }
 
-// ── Persistence (mirrors variant.cpp's arrangement) ──────────────────────────
+// ── Persistence (same arrangement as the other choice files) ─────────────────
 
 constexpr std::wstring_view kDirName = L"GameLoopTuner";
 constexpr std::wstring_view kFileName = L"language.txt";

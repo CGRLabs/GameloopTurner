@@ -117,12 +117,12 @@ bool make_shortcut(const std::wstring& link, const std::wstring& target,
     return ok;
 }
 
-// Locates the app payload beside this installer. Variant builds ship as
-// GameLoopTuner-Beta.exe / GameLoopTuner-Hub.exe; the original single-build
-// name is still accepted. Returns "" when none is present.
+// Locates the app payload beside this installer. The release ships
+// GameLoopTuner-Beta.exe; the original single-build name is still accepted.
+// Returns "" when none is present.
 std::wstring find_source_app() {
     const std::wstring dir = self_dir();
-    for (const wchar_t* name : {kExeNameBeta, kExeNameHub, kExeName}) {
+    for (const wchar_t* name : {kExeNameBeta, kExeName}) {
         const std::wstring p = dir + name;
         if (file_exists(p)) return p;
     }
@@ -258,7 +258,7 @@ Result run_install(const Options& opt) {
 
     const std::wstring source_app = find_source_app();
     if (source_app.empty()) {
-        r.message = L"GameLoopTuner-Beta.exe / GameLoopTuner-Hub.exe / GameLoopTuner.exe "
+        r.message = L"GameLoopTuner-Beta.exe / GameLoopTuner.exe "
                     L"was not found next to the installer.\n\n"
                     L"Keep the app and the installer together and run the installer again.";
         return r;
@@ -318,7 +318,7 @@ Result run_install(const Options& opt) {
                   L"QuietUninstallString", L"\"" + installed_setup() + L"\" --uninstall --silent");
     reg_write_str(HKEY_LOCAL_MACHINE, key.c_str(), L"URLInfoAbout", L"https://codmsurge.uk");
     reg_write_str(HKEY_LOCAL_MACHINE, key.c_str(), L"HelpLink",
-                  L"https://github.com/realLLUKS/GameloopTurner");
+                  L"https://github.com/CGRLabs/GameloopTurner");
 
     WIN32_FILE_ATTRIBUTE_DATA attr{};
     DWORD kb = 0;

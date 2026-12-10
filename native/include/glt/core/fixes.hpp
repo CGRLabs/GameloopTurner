@@ -25,16 +25,7 @@ namespace glt::fixes {
 // ── Identity ─────────────────────────────────────────────────────────────────
 
 enum class Key {
-    FullChain,   // ⭐ the recommended one: pin + flatten + blind + scrub + quarantine
-    Pin,         // lastmodeid + mode solution → a 0-rule layout
-    FlatDmz,     // 0-rule user blob for the DMZ destination
-    FlatBr,      // 0-rule user blob for the Battle Royale destination
-    Blind,       // strip Tex 10004/10046 (+30xxx twins) from DB and smk.conf
-    Scrub,       // recentlyused_mode → {"145":0}
-    Quarantine,  // move ano_tmp pack aside + lock smk.conf read-only
-    Unquarantine,
-    HostsBlock,
-    HostsUnblock,
+    AutoSwitch,  // ⭐ the recommended chain: flatten + dynamic blind + lock + quarantine
     Latency,     // low_latency_mode = true
     NoFrameGen,  // default_frame_gen_on = false
     Priority,    // live process priorities
@@ -83,27 +74,20 @@ struct Def {
 
 // ── Individual fixes ─────────────────────────────────────────────────────────
 
-[[nodiscard]] std::vector<std::string> pin_flat(bool dry_run = false);
-[[nodiscard]] std::vector<std::string> flatten_destination(std::string_view mode,
-                                                           std::string_view sol,
-                                                           std::string_view name,
-                                                           bool dry_run = false);
-[[nodiscard]] std::vector<std::string> flatten_dmz(bool dry_run = false);
-[[nodiscard]] std::vector<std::string> flatten_br(bool dry_run = false);
-[[nodiscard]] std::vector<std::string> blind_tex(bool dry_run = false);
-[[nodiscard]] std::vector<std::string> scrub_recent(bool dry_run = false);
-[[nodiscard]] std::vector<std::string> quarantine(bool dry_run = false);
-[[nodiscard]] std::vector<std::string> unquarantine(bool dry_run = false);
-[[nodiscard]] std::vector<std::string> hosts_block(bool dry_run = false);
-[[nodiscard]] std::vector<std::string> hosts_unblock(bool dry_run = false);
 [[nodiscard]] std::vector<std::string> set_clarity(int level, bool dry_run = false);
 [[nodiscard]] std::vector<std::string> set_latency(bool dry_run = false);
 [[nodiscard]] std::vector<std::string> set_no_frame_gen(bool dry_run = false);
 [[nodiscard]] std::vector<std::string> set_priorities(bool dry_run = false);
 
-// pin + flatten DMZ + flatten BR + blind + scrub + quarantine, in ONE
-// guarded transaction (a single backup, a single rollback).
-[[nodiscard]] std::vector<std::string> full_chain(bool dry_run = false);
+// The recommended chain, in ONE guarded transaction for the DB half:
+//   1. flatten every smart layout in the ACTIVE mode (rule count -> 0);
+//   2. derive the jump-trigger Tex ids from the engine's own jump table and
+//      blind them in the DB mirror;
+//   3. after the commit: blind the same ids in smk.conf, lock it read-only and
+//      quarantine the local template pack (ano_tmp).
+// The read-only lock is the durable part: the runtime restore cannot overwrite
+// a read-only file. Reversible via the timestamped backups.
+[[nodiscard]] std::vector<std::string> disable_auto_switch(bool dry_run = false);
 
 // ── Registry allocation (the Performance page sliders) ───────────────────────
 

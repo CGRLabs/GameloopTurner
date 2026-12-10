@@ -66,7 +66,7 @@ struct Entry {
 // One selectable language. The picker shows `native_name` so a user can find
 // their own language without reading English. `code` is the stable identifier
 // persisted to disk and used as the JSON table key — changing one orphans a
-// user's saved choice, so they are load-bearing (same rule as variant keys).
+// user's saved choice, so they are load-bearing.
 struct Lang {
     const char* code;
     const char* native_name;
@@ -104,8 +104,8 @@ struct Lang {
 // ── Persistence ──────────────────────────────────────────────────────────────
 
 // %APPDATA%\GameLoopTuner\language.txt — deliberately outside GameLoop's own
-// appdata tree, same rule as variant.txt. Contents: one language code, or
-// "auto" meaning "follow the Windows UI language".
+// appdata tree, same rule as the other tuner choice files. Contents: one
+// language code, or "auto" meaning "follow the Windows UI language".
 [[nodiscard]] std::wstring choice_file();
 
 // nullopt when no file exists (first launch / cleared). A file whose contents

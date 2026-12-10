@@ -12,7 +12,6 @@
 #include "glt/core/paths.hpp"
 #include "glt/core/report.hpp"
 #include "glt/core/strings.hpp"
-#include "glt/core/variant.hpp"
 #include "glt/ui/fonts.hpp"
 #include "glt/ui/theme.hpp"
 #include "glt/ui/widgets.hpp"
@@ -35,33 +34,15 @@ ImVec4 col(theme::Rgb c) { return ImVec4(c.r, c.g, c.b, c.a); }
 constexpr const char* kAbout =
     "GameLoop Tuner by Codmsurge\n"
     "\n"
-    "WHAT THIS TOOL IS FOR\n"
-    "  Diagnose, tune, and fix GameLoop/CODM configuration on any PC without\n"
-    "  hand-editing DB files. Aim for better performance, lower latency, and\n"
-    "  stable keymaps that resist GameLoop auto-switching (if the engine\n"
-    "  reverts, the drift alert fires).\n"
+    "Diagnose and fix GameLoop / CODM configuration without hand-editing\n"
+    "files: stable keymaps, lower input latency and better performance.\n"
     "\n"
-    "FEATURES\n"
-    "  - Dashboard: live read-only status cards (processes, allocation,\n"
-    "    keymap, drive space, service).\n"
-    "  - Keymaps: DISABLE AUTO-SWITCH (one-tick chain: pin a flat layout,\n"
-    "    flatten the smart destinations, blind the lobby + skill-box jump\n"
-    "    triggers, clear jump history, lock smk.conf read-only).\n"
-    "  - Performance: VM cores/RAM, clarity tier, low-latency, frame-gen.\n"
-    "  - VM & Priority: live process priorities (emulator/VM high, assistant\n"
-    "    above, downloader below) to reduce stutter when the host is loaded.\n"
-    "  - Backups: snapshot and restore Configs.db in a single click.\n"
-    "  - Smart drift detection: alerts you if GameLoop silently reverts your\n"
-    "    settings.\n"
-    "\n"
-    "PORTABLE & SAFE\n"
-    "  No hardcoded paths, users or drive letters. Every write is backed up\n"
-    "  through SQLite's online backup API and verified by re-reading.\n"
+    "Every write is backed up through SQLite's online backup API and verified\n"
+    "by re-reading. No hardcoded paths, users or drive letters.\n"
     "\n"
     "WHY IT NEEDS ADMIN\n"
-    "  GameLoop recreates the emulator from LocalSystem, and the close ladder\n"
-    "  must be able to terminate SYSTEM-owned processes mid-match. Windows\n"
-    "  asks for elevation before launch.";
+    "  GameLoop recreates the emulator from LocalSystem, so the tuner must be\n"
+    "  able to close SYSTEM-owned processes. Windows asks before launch.";
 
 } // namespace
 
@@ -141,9 +122,6 @@ void draw_about(App& app) {
 
     ImGui::Dummy(ImVec2(0, 10));
 
-    // ── Variant card ───────────────────────────────────────────────────────
-    // The first-launch selector records the user's GameLoop. This is where it
-    // can be reviewed or changed.
     // ── Language card ────────────────────────────────────────────────────────
     // Chips switch the UI instantly: every glyph any shipped language can draw
     // is already in the atlas (see fonts.hpp), so there is no rebuild and no
@@ -246,72 +224,18 @@ void draw_about(App& app) {
 
     ImGui::Dummy(ImVec2(0, 10));
 
-    theme::begin_card(tr("GameLoop variant"));
-    widgets::help_marker("The tuner ships as a Beta build and a Hub (TAC) build. "
-                         "The build you are running decides the behaviour; the "
-                         "'your choice' below is just which GameLoop you told the "
-                         "tuner you have.");
-    widgets::kv_row(tr("This build"), variant::label(app.compiled_variant()));
-    {
-        const std::string chosen =
-            app.variant_chosen()
-                ? std::string(variant::label(app.chosen_variant()))
-                : (std::string(tr("not set - defaults to ")) +
-                   std::string(variant::label(variant::default_id())));
-        const ImVec4 chosen_col =
-            (app.variant_chosen() && app.chosen_variant() != app.compiled_variant())
-                ? col(theme::kWarn)
-                : col(theme::kOk);
-        widgets::kv_row(tr("Your choice"), chosen, &chosen_col);
-    }
-    if (app.variant_chosen() && app.chosen_variant() != app.compiled_variant()) {
-        widgets::body_text(
-            tr("This build does not match your saved choice. Behaviour follows the "
-               "compiled build - download the matching build if tuning looks wrong."),
-            ImGui::GetContentRegionAvail().x, col(theme::kWarn));
-    }
-
-    ImGui::Dummy(ImVec2(0, 6));
-    if (widgets::action_button(tr("Change variant..."), !app.busy(), col(theme::kBgHover))) {
-        app.open_variant_picker();
-    }
-    ImGui::SameLine(0, 8.0f);
-    if (widgets::action_button(tr("Clear saved choice"), !app.busy(), col(theme::kBgHover))) {
-        app.clear_variant_choice();
-    }
-    theme::end_card();
-
-    ImGui::Dummy(ImVec2(0, 10));
-
-    // ── Glossary card ──────────────────────────────────────────────────────
     theme::begin_card(tr("Glossary"));
     ImGui::PushFont(fonts::current().small_text);
     ImGui::PushStyleColor(ImGuiCol_Text, col(theme::kTextPrimary));
     const char* glossary =
-        "Auto-switch: GameLoop watches your screen and swaps your entire key layout "
-        "when it recognises the lobby or skill-select box.\n"
-        "Pin: locks a fixed-key layout as the active one.\n"
-        "Flatten: replaces smart layouts (keys change by scene) with fixed keys.\n"
-        "Blind: removes the image templates the engine uses to detect scenes.\n"
-        "Quarantine: moves the engine's local template pack aside and locks smk.conf "
-        "read-only (the real kill-switch).\n"
-        "Tex / smk.conf: image fingerprints GameLoop matches against your screen.\n"
-        "Official vs user blobs: official layouts are trigger-guarded (can't edit); "
-        "user blobs are writable.\n"
-        "Drifted: GameLoop reverted a setting (usually after an update). Re-apply.\n"
-        "Clarity tier: render resolution. Tier 2 = clearer + more FPS here.\n"
-        "Low-latency: smaller frame queue = best feel-per-cost. Keep ON.\n"
-        "Frame-gen: fake frames that add input lag. Keep OFF.\n"
-        "VM cores/RAM: how much of your PC GameLoop's VM gets. Leave 1 core + 2 GB.\n"
-        "WAL: SQLite's journal. Can exceed the main DB file. Copying the file while "
-        "running produces a torn database.\n"
-        "ADB: Android Debug Bridge - talks to the emulator's Android OS.\n"
-        "Tex template: an image fingerprint matched against your screen to detect "
-        "scenes (lobby, skill-select, etc.).\n"
-        "SwitchOperation: a rule that changes a key's function by screen state. "
-        "0 rules = flat = immune to auto-switch.\n"
-        "Bufferbloat: ping spikes when someone else uses the internet.\n"
-        "UAC: Windows prompt for admin rights (GameLoop needs it to kill SYSTEM procs).";
+        "Auto-switch: GameLoop swaps your key layout when it recognises a scene.\n"
+        "Flat: a layout with 0 switch rules - immune to auto-switching.\n"
+        "Blind: remove the image templates the engine matches scenes with.\n"
+        "Quarantine: move the local template pack aside and lock smk.conf read-only.\n"
+        "Clarity tier: render resolution. Tier 2 is the tested sweet spot.\n"
+        "Low-latency: smaller frame queue. Frame-gen: fake frames, keep OFF.\n"
+        "WAL: SQLite's journal - copy the DB the wrong way and you get a torn file.\n"
+        "UAC: the Windows admin prompt (needed to close SYSTEM processes).";
     ImGui::TextWrapped("%s", glossary);
     ImGui::PopStyleColor();
     ImGui::PopFont();

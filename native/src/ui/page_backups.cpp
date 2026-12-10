@@ -87,9 +87,11 @@ void draw_backups(App& app) {
     theme::pop_transparent();
 
     widgets::page_header(tr("Backups"),
-                         tr("Timestamped Configs.db and smk.conf backups. Restore to undo "
-                         "changes."));
+                         tr("Timestamped Configs.db and smk.conf backups, plus full .gltbak "
+                         "bundles. Restore to undo changes."));
 
+    if (ImGui::BeginTabBar("##backup_tabs")) {
+        if (ImGui::BeginTabItem(tr("Quick Backups"))) {
 
     // ── Actions ────────────────────────────────────────────────────────────
     // action_row returns 0 / 1 / -1. Comparing the result with `== 0` and
@@ -160,6 +162,16 @@ void draw_backups(App& app) {
     }
 
     ImGui::Dummy(ImVec2(0, 12));
+
+            ImGui::EndTabItem();
+        }
+        if (ImGui::BeginTabItem(tr("Full Bundle (.gltbak)"))) {
+            draw_backup_bundle_content(app);
+            ImGui::EndTabItem();
+        }
+        ImGui::EndTabBar();
+    }
+
     ImGui::EndChild();
     ImGui::EndChild();
 }

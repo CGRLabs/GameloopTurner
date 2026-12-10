@@ -22,7 +22,6 @@
 #include "glt/core/log.hpp"
 #include "glt/core/paths.hpp"
 #include "glt/core/strings.hpp"
-#include "glt/core/variant.hpp"
 #include "glt/ui/fonts.hpp"
 #include "glt/ui/theme.hpp"
 #include "glt/ui/widgets.hpp"
@@ -197,26 +196,14 @@ void draw_diff_row(const bundle::FieldDiff& d) {
 
 } // namespace
 
-void draw_backup_bundle(App& app) {
+void draw_backup_bundle_content(App& app) {
     // Per-frame animation alpha (fade-in over 0.4s).
     float alpha = alpha_reveal("bundle_page", 0.4f);
     ImGui::PushStyleVar(ImGuiStyleVar_Alpha, alpha);
 
-    theme::push_transparent();
-    ImGui::BeginChild("##bundle_page", ImVec2(0, 0), ImGuiChildFlags_None,
-                      ImGuiWindowFlags_NoScrollbar);
-    ImGui::BeginChild("##bundle_scroll", ImVec2(0, 0), ImGuiChildFlags_None);
-    theme::pop_transparent();
-
     using glt::bundle::Bundle;
 
     const bool loaded = app.bundle_loaded();
-
-    // ── Header ──────────────────────────────────────────────────────────────
-    widgets::page_header(tr("Backup Bundle (.gltbak)"),
-                         tr("Snapshot your whole GameLoop / CODM setup — keymaps, "
-                            "configs, registry, smk.conf — into one file you can "
-                            "move, restore, or preview before applying."));
 
     // ── Actions ─────────────────────────────────────────────────────────────
     const int action = widgets::action_row(
@@ -285,30 +272,6 @@ void draw_backup_bundle(App& app) {
         widgets::kv_row(tr("Title"), b.title.empty() ? tr("(untitled)") : b.title);
         widgets::kv_row(tr("Created"), b.created);
         widgets::kv_row(tr("Tuner version"), b.tuner_version);
-        {
-            // Show which variant created this bundle vs which variant this
-            // binary is — if they differ, flag it so the user doesn't fuse
-            // Hub keymapping into Beta (or vice versa).
-            std::string bundle_variant = "unknown";
-            if (!b.tuner_version.empty()) {
-                auto dot = b.tuner_version.rfind('.');
-                if (dot != std::string::npos)
-                    bundle_variant = b.tuner_version.substr(dot + 1);
-            }
-            std::string this_variant = variant::label(app.compiled_variant());
-
-            bool mismatch = (bundle_variant != this_variant &&
-                             bundle_variant != "unknown");
-            if (mismatch) {
-                ImGui::PushStyleColor(ImGuiCol_Text, col(theme::kWarn));
-                widgets::kv_row(tr("Bundle variant"),
-                                bundle_variant + " ⚠ differs from this build (" + this_variant + ")");
-                ImGui::PopStyleColor();
-            } else {
-                widgets::kv_row(tr("Bundle variant"), bundle_variant);
-            }
-            widgets::kv_row(tr("This build"), this_variant);
-        }
         widgets::kv_row(tr("Source hostname"), b.source_system.hostname);
         widgets::kv_row(tr("Windows"), b.source_system.windows_version);
         widgets::kv_row(tr("GameLoop"), b.source_system.gameloop_version);
@@ -449,8 +412,6 @@ void draw_backup_bundle(App& app) {
     theme::end_card();
 
     ImGui::Dummy(ImVec2(0, 12));
-    ImGui::EndChild();
-    ImGui::EndChild();
 
     ImGui::PopStyleVar();
 }

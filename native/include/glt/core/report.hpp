@@ -15,7 +15,7 @@
 #include <string>
 
 // Single source of truth: the CMake build defines GLT_VERSION from
-// project(... VERSION ...) (see glt_configure_variant + the installer target),
+// project(... VERSION ...) (see glt_configure_core + the installer target),
 // so a release cannot ship two disagreeing numbers. The #ifndef fallback only
 // exists so tooling that compiles report.hpp outside the CMake tree still has
 // a value.

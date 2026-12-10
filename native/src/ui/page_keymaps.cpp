@@ -48,6 +48,45 @@ void fix_row(App& app, const fixes::Def& def, bool hero) {
     }
 }
 
+// What the engine currently has active, read live from the dashboard snapshot.
+void keymap_state_card(App& app) {
+    const auto& d = app.dashboard();
+    const std::string lm = d.lastmodeid.value_or("?");
+
+    theme::begin_card(tr("Live Keymap State"));
+    widgets::help_marker(tr("Read live from Configs.db: the active mode and layout, how "
+                            "many switch rules it carries, and how many jump-trigger Tex "
+                            "templates the engine can use to change the layout."));
+
+    widgets::kv_row(tr("Active mode"), lm);
+
+    std::string name = "-", rules = "-";
+    for (const auto& s : d.solutions) {
+        if (s.mode != lm) continue;
+        const bool is_active = d.active_solution && s.sol == *d.active_solution;
+        if (is_active || name == "-") {
+            name = s.name;
+            rules = std::to_string(s.rule_count);
+        }
+        if (is_active) break;
+    }
+    widgets::kv_row(tr("Active layout"), name);
+    widgets::kv_row(tr("Switch rules"), rules);
+
+    int layouts = 0;
+    for (const auto& s : d.solutions) {
+        if (s.mode == lm) ++layouts;
+    }
+    widgets::kv_row(tr("Layouts in mode"), std::to_string(layouts));
+
+    widgets::kv_row(tr("Jump triggers"),
+                    std::to_string(d.jump_tex_ids.size()) + " Tex id(s)");
+    widgets::kv_row(tr("smk.conf lock"), d.smk_readonly ? tr("read-only") : tr("writable"));
+
+    theme::end_card();
+    ImGui::Dummy(ImVec2(0, 10));
+}
+
 } // namespace
 
 void draw_keymaps(App& app) {
@@ -58,8 +97,8 @@ void draw_keymaps(App& app) {
     theme::pop_transparent();
 
     widgets::page_header(
-        tr("Keymaps & Anti-Shake"),
-        tr("Prevent emulator layout auto-switching and mouse jitter during gunfights."));
+        tr("Keymap Fix"),
+        tr("Stop GameLoop from changing your key layout by itself, and check the live keymap state."));
 
     const auto defs = fixes::for_page(fixes::Page::Keymaps);
 
@@ -71,8 +110,14 @@ void draw_keymaps(App& app) {
         }
     }
 
-    // The rest, behind an expander.
-    if (widgets::collapsible(tr("Advanced Keymap Options"), &g_advanced_open)) {
+    keymap_state_card(app);
+
+    // The rest, behind an expander - only when there is something in it.
+    bool any_advanced = false;
+    for (const auto& def : defs) {
+        if (!def.star) any_advanced = true;
+    }
+    if (any_advanced && widgets::collapsible(tr("Advanced Keymap Options"), &g_advanced_open)) {
         for (const auto& def : defs) {
             if (def.star) continue;
             fix_row(app, def, false);

@@ -58,8 +58,8 @@ struct Snapshot {
 inline constexpr std::string_view kKeys[] = {
     "cores",                  // registry VM core allocation
     "mem_gb",                 // registry VM RAM allocation
-    "lastmodeid",             // active keymap mode must stay 145
-    "flat_145_all",           // every mode-145 custom layout is 0 rules
+    "lastmodeid",             // active keymap mode must stay pinned
+    "flat_active_all",        // every layout of the ACTIVE mode is 0 rules
     "flat_146",               // BR landing blob (146/146) is 0 rules
     "flat_531686",            // DMZ landing blob (531686/1063553) is 0 rules
     "clarity",                // perf tier

@@ -1,13 +1,13 @@
 // ─────────────────────────────────────────────────────────────────────────────
 // glt/ui/page_dashboard.hpp — the live status board.
 //
-// Ported from legacy-python/src/ui/dashboard.py. SIX cards, as in the Python
-// build (the port spec said four; the original layout is preserved):
+// Ported from legacy-python/src/ui/dashboard.py. Read-only, one card per
+// surface:
 //
-//   GameLoop Status · VM Allocation · Active Keymap
-//   CODM Settings    · Drive Health  · Service
+//   GameLoop Status · VM Allocation · Active Keymap · CODM Settings
+//   Drive Health    · Service       · Install Health (preflight)
 //
-// Read-only. Nothing on this page writes anything.
+// Nothing on this page writes anything.
 // ─────────────────────────────────────────────────────────────────────────────
 #pragma once
 

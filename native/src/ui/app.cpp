@@ -34,7 +34,6 @@ const char* page_title(Page p) {
         case Page::VmPriority:   return tr("VM & Priority");
         case Page::Network:      return tr("Network & Servers");
         case Page::Backups:      return tr("Backups");
-        case Page::BackupBundle: return tr("Backup Bundle");
         case Page::Logs:         return tr("Logs");
         case Page::About:        return tr("About");
     }
@@ -78,26 +77,9 @@ void App::startup() {
     log("UI language: " + language_ + (language_auto_ ? " (auto)." : " (saved choice)."),
         log::Level::Info);
 
-    // ── First-launch variant selection ─────────────────────────────────────
-    // Never auto-detect: the persisted choice is the user's answer to "which
-    // GameLoop do you have?", and default_id() is Beta when nothing is saved.
-    chosen_variant_ = variant::default_id();
-    if (const auto saved = variant::load_choice()) {
-        chosen_variant_ = *saved;
-        variant_chosen_ = true;
-        log(std::string("Variant: ") + variant::label(chosen_variant_) + " (saved choice).",
-            log::Level::Info);
-    } else {
-        variant_picker_open_ = true;
-        log("First launch: choose which GameLoop you have.", log::Level::Info);
-    }
-    if (variant_chosen_ && chosen_variant_ != variant::compiled()) {
-        log(std::string("Warning: this is the ") + variant::label(variant::compiled()) +
-                " build, but the saved choice is " + variant::label(chosen_variant_) +
-                ". Download the matching build for correct behaviour.",
-            log::Level::Warning);
-    }
-
+    // ── GameLoop data ─────────────────────────────────────────────────────
+    // Every later step needs Configs.db; when it is missing the dashboard says
+    // why and no drift monitor is started.
     const std::wstring dbp = paths::appdata_db();
     if (dbp.empty()) {
         log("Configs.db not found - is GameLoop installed and launched for this user?",
@@ -166,47 +148,6 @@ void App::shutdown() {
     // jthread's destructor joins, so a still-running apply cannot outlive App
     // and touch freed state.
     workers_.clear();
-}
-
-// ── Variant ──────────────────────────────────────────────────────────────────
-
-void App::choose_variant(variant::Id id) {
-    chosen_variant_ = id;
-    variant_chosen_ = true;
-    variant_picker_open_ = false;
-
-    if (variant::save_choice(id)) {
-        log(std::string("Variant set to ") + variant::label(id) + ".", log::Level::Success);
-    } else {
-        log(std::string("Variant set to ") + variant::label(id) +
-                " for this session, but it could not be saved; you will be asked again.",
-            log::Level::Warning);
-    }
-
-    if (id != variant::compiled()) {
-        log(std::string("This binary is the ") + variant::label(variant::compiled()) +
-                " build but you selected " + variant::label(id) +
-                ". Behaviour follows the compiled build; download the matching build.",
-            log::Level::Warning);
-        toast(std::string("Running the ") + variant::label(variant::compiled()) +
-                  " build for a " + variant::label(id) + " install",
-              log::Level::Warning);
-    } else {
-        toast(std::string("Using ") + variant::label(id), log::Level::Success);
-    }
-}
-
-void App::open_variant_picker() { variant_picker_open_ = true; }
-
-void App::clear_variant_choice() {
-    if (variant::clear_choice()) {
-        variant_chosen_ = false;
-        chosen_variant_ = variant::default_id();
-        log("Variant choice cleared; the selector will ask again.", log::Level::Info);
-    } else {
-        log("Could not clear the variant choice file.", log::Level::Warning);
-    }
-    variant_picker_open_ = true;
 }
 
 // ── Language ────────────────────────────────────────────────────────────────
@@ -408,8 +349,15 @@ void App::refresh_dashboard() {
                 d.lastmodeid = dr.lastmodeid;
                 d.mode145_solution = dr.mode145_solution;
                 d.recentlyused = dr.recentlyused;
+                if (d.lastmodeid) {
+                    for (const auto& m : keymaps::modes(con, paths::kPkg)) {
+                        if (m.mode == *d.lastmodeid) d.active_solution = m.last_solution_id;
+                    }
+                }
                 d.solutions = keymaps::solutions(con, paths::kPkg);
                 d.jump_tags = keymaps::jump_tags(con, paths::kPkg);
+                d.jump_tex_ids = keymaps::jump_tex_ids(
+                    con, paths::kPkg, d.lastmodeid.value_or(std::string("145")));
 
                 for (const auto& t : db::triggers(con)) d.triggers.push_back(t.name);
 
@@ -424,6 +372,11 @@ void App::refresh_dashboard() {
                 d.db_error = e.what();
             }
         }
+
+        // The smk.conf lock is the durable part of the auto-switch fix, so it
+        // is part of the dashboard snapshot rather than a per-page read.
+        const std::wstring smk_path = paths::smk_conf();
+        d.smk_readonly = !smk_path.empty() && str::is_readonly(smk_path);
 
         // Install-shape verdict: cheap, read-only, and what turns a GameLoop
         // schema change into a visible status instead of silent no-op fixes.
@@ -928,8 +881,7 @@ void App::apply_all() {
 
     std::vector<fixes::Key> closable;
     for (fixes::Key k : keys) {
-        if (k != fixes::Key::Priority && k != fixes::Key::HostsBlock &&
-            k != fixes::Key::HostsUnblock) {
+        if (k != fixes::Key::Priority) {
             closable.push_back(k);
         }
     }
@@ -975,8 +927,7 @@ void App::run_apply(std::vector<fixes::Key> keys, bool alloc, int cores, int mem
 
             std::vector<fixes::Key> closable;
             for (fixes::Key k : keys) {
-                if (k != fixes::Key::Priority && k != fixes::Key::HostsBlock &&
-                    k != fixes::Key::HostsUnblock) {
+                if (k != fixes::Key::Priority) {
                     closable.push_back(k);
                 }
             }
@@ -1007,19 +958,10 @@ void App::run_apply(std::vector<fixes::Key> keys, bool alloc, int cores, int mem
                 try {
                     std::vector<std::string> notes;
                     switch (k) {
-                        case fixes::Key::FullChain:    notes = fixes::full_chain(dry); break;
-                        case fixes::Key::Pin:          notes = fixes::pin_flat(dry); break;
-                        case fixes::Key::FlatDmz:      notes = fixes::flatten_dmz(dry); break;
-                        case fixes::Key::FlatBr:       notes = fixes::flatten_br(dry); break;
-                        case fixes::Key::Blind:        notes = fixes::blind_tex(dry); break;
-                        case fixes::Key::Scrub:        notes = fixes::scrub_recent(dry); break;
-                        case fixes::Key::Quarantine:   notes = fixes::quarantine(dry); break;
-                        case fixes::Key::Unquarantine: notes = fixes::unquarantine(dry); break;
-                        case fixes::Key::HostsBlock:   notes = fixes::hosts_block(dry); break;
-                        case fixes::Key::HostsUnblock: notes = fixes::hosts_unblock(dry); break;
-                        case fixes::Key::Latency:      notes = fixes::set_latency(dry); break;
-                        case fixes::Key::NoFrameGen:   notes = fixes::set_no_frame_gen(dry); break;
-                        case fixes::Key::Priority:     notes = fixes::set_priorities(dry); break;
+                        case fixes::Key::AutoSwitch:  notes = fixes::disable_auto_switch(dry); break;
+                        case fixes::Key::Latency:     notes = fixes::set_latency(dry); break;
+                        case fixes::Key::NoFrameGen:  notes = fixes::set_no_frame_gen(dry); break;
+                        case fixes::Key::Priority:    notes = fixes::set_priorities(dry); break;
                     }
 
                     std::vector<std::string> indented;
@@ -1262,7 +1204,7 @@ void App::pump_drift() {
             }
             if (pending_.empty()) {
                 // Nothing ticked - tick the recommended fullchain.
-                pending_.push_back(fixes::Key::FullChain);
+                pending_.push_back(fixes::Key::AutoSwitch);
             }
             apply_all();
         });

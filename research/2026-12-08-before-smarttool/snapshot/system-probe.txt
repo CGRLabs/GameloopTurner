@@ -1,0 +1,440 @@
+=== HKCU Image / GameLoop / Version values ===
+
+HKEY_CURRENT_USER\Software\Tencent\GameLoop\Image
+    Version    REG_SZ    5.10.7000.128
+
+
+
+HKEY_CURRENT_USER\Software\Tencent\GameLoop\GameLoop
+    Version    REG_SZ    7.0.176.0
+
+
+
+HKEY_CURRENT_USER\Software\Tencent\GameLoop
+    Version    REG_SZ    7.0.19.05
+
+
+=== Application\7.0.176.0 top-level exe/dir sample ===
+
+Name                                          Length
+----                                          ------
+ano_tmp                                       
+app_pilot                                     
+bearer                                        
+Driver                                        
+font                                          
+GameLoopBox                                   
+honor_wallpaper_sdk                           
+i18n                                          
+iconengines                                   
+Image                                         
+imageformats                                  
+logs                                          
+offline-page                                  
+platforms                                     
+renderer                                      
+res                                           
+resources                                     
+styles                                        
+tencent_game_ai                               
+trtc                                          
+win11_context_menu                            
+7z.dll                                        1927792
+7z.exe                                        586280
+7za.dll                                       1688760
+7zn.dll                                       1927800
+ACE-Trace.dll                                 1826792
+adb.exe                                       6011000
+AdbWinApi.dll                                 119416
+Androws.json                                  481
+api-ms-win-core-console-l1-1-0.dll            22968
+api-ms-win-core-console-l1-2-0.dll            22976
+api-ms-win-core-datetime-l1-1-0.dll           22976
+api-ms-win-core-debug-l1-1-0.dll              22952
+api-ms-win-core-errorhandling-l1-1-0.dll      22952
+api-ms-win-core-fibers-l1-1-0.dll             22952
+api-ms-win-core-fibers-l1-1-1.dll             22968
+api-ms-win-core-file-l1-1-0.dll               27048
+api-ms-win-core-file-l1-2-0.dll               22952
+api-ms-win-core-file-l2-1-0.dll               22952
+api-ms-win-core-handle-l1-1-0.dll             22952
+api-ms-win-core-heap-l1-1-0.dll               22952
+api-ms-win-core-interlocked-l1-1-0.dll        22984
+api-ms-win-core-kernel32-legacy-l1-1-1.dll    22984
+api-ms-win-core-libraryloader-l1-1-0.dll      22968
+api-ms-win-core-localization-l1-2-0.dll       22952
+api-ms-win-core-memory-l1-1-0.dll             22952
+api-ms-win-core-namedpipe-l1-1-0.dll          22992
+api-ms-win-core-processenvironment-l1-1-0.dll 22952
+api-ms-win-core-processthreads-l1-1-0.dll     22968
+api-ms-win-core-processthreads-l1-1-1.dll     22976
+api-ms-win-core-profile-l1-1-0.dll            22976
+api-ms-win-core-rtlsupport-l1-1-0.dll         22992
+api-ms-win-core-string-l1-1-0.dll             22952
+api-ms-win-core-synch-l1-1-0.dll              22952
+api-ms-win-core-synch-l1-2-0.dll              22968
+api-ms-win-core-sysinfo-l1-1-0.dll            22952
+api-ms-win-core-sysinfo-l1-2-0.dll            22984
+api-ms-win-core-timezone-l1-1-0.dll           22952
+api-ms-win-core-util-l1-1-0.dll               22968
+api-ms-win-core-winrt-error-l1-1-0.dll        19720
+api-ms-win-core-winrt-l1-1-0.dll              19704
+api-ms-win-core-winrt-string-l1-1-0.dll       20240
+api-ms-win-core-xstate-l2-1-0.dll             11616
+api-ms-win-crt-conio-l1-1-0.dll               22968
+api-ms-win-crt-convert-l1-1-0.dll             27088
+api-ms-win-crt-environment-l1-1-0.dll         22976
+api-ms-win-crt-filesystem-l1-1-0.dll          22976
+api-ms-win-crt-heap-l1-1-0.dll                22968
+api-ms-win-crt-locale-l1-1-0.dll              22976
+api-ms-win-crt-math-l1-1-0.dll                31144
+api-ms-win-crt-multibyte-l1-1-0.dll           31144
+api-ms-win-crt-private-l1-1-0.dll             76216
+api-ms-win-crt-process-l1-1-0.dll             22968
+api-ms-win-crt-runtime-l1-1-0.dll             27064
+api-ms-win-crt-stdio-l1-1-0.dll               27048
+api-ms-win-crt-string-l1-1-0.dll              27048
+api-ms-win-crt-time-l1-1-0.dll                22968
+api-ms-win-crt-utility-l1-1-0.dll             22976
+api-ms-win-eventing-provider-l1-1-0.dll       11616
+astc_decoder.dll                              1239152
+avcodec-59.dll                                12689528
+avdevice-59.dll                               217712
+avfilter-8.dll                                3869304
+avformat-59.dll                               2423920
+avutil-57.dll                                 1043064
+base.dll                                      1126440
+beacon_sdk.dll                                2547312
+bugly_extra_handler.dll                       115248
+bugly_logger.dll                              2946096
+bugly_stringtable.ini                         8332
+CefRendererProcess.exe                        838264
+cgame_sdk.dll                                 1120888
+chrome_elf.dll                                1496184
+client_extension.dll                          1110576
+concrt140.dll                                 349192
+Config.json                                   279
+context_menu_ext.dll                          3790896
+cpuinfo_signed.sys                            15144
+crash_helper.dll                              666152
+crashpad_handler_extension.exe                352296
+crashpad_handler.exe                          3095088
+d3dcompiler_47.dll                            4702360
+deviceConfig.json                             89
+DiagnosisTool.exe                             4930088
+dokan2.dll                                    560760
+dokanctl.exe                                  153720
+dxcompiler.dll                                24268408
+dxil.dll                                      1513584
+file_config.json                              1335
+GameLoop.exe                                  13962280
+GameLoopAssistant.exe                         3527720
+GameLoopAssistantToast.exe                    1675824
+GameLoopDldSvr.cfg                            2475
+GameLoopDldSvr.exe                            5607472
+GameLoopEmulator.exe                          25211440
+GameLoopInstaller.exe                         8416296
+GameLoopLauncher.exe                          2663984
+GameLoopService.exe                           1862696
+GameLoopUpdate.exe                            1450032
+GameLoopVfs.exe                               1279024
+GameLoopVm.exe                                1393192
+GameService_x86_global.exe                    9060840
+gameservice3.dll                              1566184
+gfxstream_backend.dll                         11392632
+ginkgo.exe                                    1959192
+gs_driver_x64.sys                             1915656
+gs_driver_x86.sys                             355584
+gs_rsdt_driver_x64.sys                        62728
+gs_rsdt_driver_x86.sys                        53512
+hpatchz.exe                                   481392
+iap_sdk_dll.dll                               547888
+icudtl.dat                                    10822192
+imolo_sdk_dll.dll                             235048
+ipc.dll                                       503344
+legacy.dll                                    123000
+libamssdk.dll                                 1439512
+libandroid-emu-tracing.dll                    93816
+libcef.dll                                    273521272
+libcrypto-1_1-x64.dll                         3437176
+libcrypto-3-x64.dll                           4707448
+libEGL.dll                                    536184
+libemugl_common.dll                           252016
+libGLESv2.dll                                 8924784
+LibMediaCodec.dll                             2408056
+libOpenglRender.dll                           3985016
+libshadertranslator.dll                       2013816
+libssh2.dll                                   266872
+libssl-1_1-x64.dll                            706672
+libssl-3-x64.dll                              839792
+libTencentSM.dll                              697264
+libv.dll                                      2734712
+libvbase_native_crt.dll                       72824
+libvcodec.dll                                 1534584
+libvirtio.dll                                 306808
+libvperf_collect.dll                          783992
+libvpl.dll                                    204408
+license.lgpl.txt                              7639
+license.mit.txt                               1180
+MAIN_VERSION                                  9
+MediaEngineSDK.dll                            19385464
+mp4v2.dll                                     868984
+MsStoreLauncher.exe                           603688
+msvcp100.dll                                  607568
+msvcp140_1.dll                                26120
+msvcp140_2.dll                                264712
+msvcp140_atomic_wait.dll                      48128
+msvcp140_codecvt_ids.dll                      21504
+msvcp140.dll                                  631808
+msvcr100.dll                                  838552
+opengl_checker.exe                            329336
+opengl32sw.dll                                20639888
+pc_app_config.json                            15310
+pd_core.dll                                   280184
+pkgconf-3.dll                                 82544
+PocoCrypto.dll                                192632
+PocoFoundation.dll                            1402992
+PocoJSON.dll                                  225400
+PocoNet.dll                                   903288
+PocoNetSSL.dll                                231544
+PocoUtil.dll                                  396920
+PocoXML.dll                                   566384
+PortraitSDK.dll                               162936
+QCefView.dll                                  1391736
+qimei.dll                                     823920
+qt.conf                                       271
+Qt5Core.dll                                   6486352
+Qt5Gui.dll                                    7130960
+Qt5Network.dll                                1385296
+Qt5Svg.dll                                    337232
+Qt5WebSockets.dll                             148816
+Qt5Widgets.dll                                5684048
+Qt5WinExtras.dll                              271184
+Qt5Xml.dll                                    218448
+qtbaseex.dll                                  584744
+qtlogging.ini                                 21
+rdelivery.dll                                 694896
+remote_opengl_server.dll                      820776
+reshub.dll                                    1254008
+resources.pak                                 12654990
+Setup.exe                                     1712688
+Setup.json                                    4810
+shadertranslator.dll                          2143864
+SilentProcess.exe                             1363496
+snapshot_blob.bin                             339863
+sqlite3.dll                                   1049640
+SQLiteCpp.dll                                 86056
+store_ui_dll.dll                              154152
+swresample-4.dll                              241272
+swscale-6.dll                                 700536
+taskbar_links.dll                             306736
+TP3Helper.exe                                 4058600
+tsscom.dll                                    1026024
+ucrtbase.dll                                  1362368
+Uninstall.exe                                 5547568
+Updater32.exe                                 1925096
+v8_context_snapshot.bin                       713034
+vccorlib140.dll                               341000
+vcruntime140_1.dll                            40448
+vcruntime140_threads.dll                      29192
+vcruntime140.dll                              168960
+vfs_base.dll                                  1510520
+vfs_core.dll                                  371320
+video_proc.dll                                72816
+vk_swiftshader_icd.json                       106
+vk_swiftshader.dll                            5570672
+vulkan-1.dll                                  1455920
+winrt_packagemanager.dll                      331896
+Wormhole.dll                                  714872
+wssproxysdk.dll                               4959352
+zlib1.dll                                     111224
+
+
+=== ano_tmp contents ===
+
+FullName                                                                             Length
+--------                                                                             ------
+D:\Program Files\Tencent\GameLoop\Application\7.0.176.0\ano_tmp\custom_cache         
+D:\Program Files\Tencent\GameLoop\Application\7.0.176.0\ano_tmp\cache_crc.dat        8
+D:\Program Files\Tencent\GameLoop\Application\7.0.176.0\ano_tmp\cache_md5.dat        8
+D:\Program Files\Tencent\GameLoop\Application\7.0.176.0\ano_tmp\config2.dat.0955d898 323
+D:\Program Files\Tencent\GameLoop\Application\7.0.176.0\ano_tmp\tersafe.update       4
+
+
+=== Setup.json kill list ===
+
+{
+  "config": {
+    "component_type": 1,
+    "version": "7.0.176.0"
+  },
+  "actions": {
+    "install": [
+      {
+        "type": 9,
+        "description": "Kill process GameLoopLauncher.exe",
+        "action_json_str": "{\"exe_name\":\"GameLoopLauncher.exe\"}"
+      },
+      {
+        "type": 9,
+        "description": "Kill process GameLoopEmulator.exe",
+        "action_json_str": "{\"exe_name\":\"GameLoopEmulator.exe\"}"
+      },
+      {
+        "type": 9,
+        "description": "Kill process GLABoxHeadless.exe",
+        "action_json_str": "{\"exe_name\":\"GLABoxHeadless.exe\"}"
+      },
+      {
+        "type": 9,
+        "description": "Kill process GLABoxSVC.exe",
+        "action_json_str": "{\"exe_name\":\"GLABoxSVC.exe\"}"
+      },
+      {
+        "type": 9,
+        "description": "Kill process GameLoopVfs.exe",
+        "action_json_str": "{\"exe_name\":\"GameLoopVfs.exe\"}"
+      },
+      {
+        "type": 9,
+        "description": "Kill process Uninstall.exe",
+        "action_json_str": "{\"exe_name\":\"Uninstall.exe\",\"exe_dir\":\"%2\"}"
+	    },
+	    {
+        "type": 9,
+        "description": "Kill process GameLoopService.exe",
+        "action_json_str": "{\"exe_name\":\"GameLoopService.exe\"}"
+      },
+      {
+        "type": 9,
+        "description": "Kill process GameLoopVm.exe",
+        "action_json_str": "{\"exe_name\":\"GameLoopVm.exe\",\"exe_dir\":\"%2\"}"
+	    },
+      {
+        "type": 2,
+        "description": "Copy GameLoopLauncher.exe",
+        "action_json_str": "{\"from\":\"%1/GameLoopLauncher.exe\",\"to\":\"%2/GameLoopLauncher.exe\"}"
+      },
+      {
+        "type": 2,
+        "description": "Copy Uninstall.exe",
+        "action_json_str": "{\"from\":\"%1/Uninstall.exe\",\"to\":\"%2/Uninstall.exe\"}"
+      },
+      {
+        "type": 1,
+        "description": "Copy component files to target folder",
+        "action_json_str": "{\"from\":\"%1\",\"to\":\"%2/%5\"}"
+      },
+      {
+        "type": 2,
+        "description": "Copy apk.ico",
+        "action_json_str": "{\"from\":\"%1/resources/icon/apk.ico\",\"to\":\"%2/apk.ico\"}"
+      },
+	    {
+		    "type": 18,
+		    "description": "Add register install time",
+		    "action_json_str": ""
+	    }
+    ],
+    "update": [
+      {
+        "type": 9,
+        "description": "Kill process GameLoopLauncher.exe",
+        "action_json_str": "{\"exe_name\":\"GameLoopLauncher.exe\"}"
+      },
+      {
+        "type": 9,
+        "description": "Kill process GameLoopEmulator.exe",
+        "action_json_str": "{\"exe_name\":\"GameLoopEmulator.exe\"}"
+      },
+      {
+        "type": 9,
+        "description": "Kill process GLABoxHeadless.exe",
+        "action_json_str": "{\"exe_name\":\"GLABoxHeadless.exe\"}"
+      },
+      {
+        "type": 9,
+        "description": "Kill process GLABoxSVC.exe",
+        "action_json_str": "{\"exe_name\":\"GLABoxSVC.exe\"}"
+      },
+      {
+        "type": 9,
+        "description": "Kill process GameLoopVfs.exe",
+        "action_json_str": "{\"exe_name\":\"GameLoopVfs.exe\"}"
+      },
+	    {
+        "type": 9,
+        "description": "Kill process GameLoopService.exe",
+        "action_json_str": "{\"exe_name\":\"GameLoopService.exe\"}"
+      },
+      {
+        "type": 9,
+        "description": "Kill process AceKeeper.exe",
+        "action_json_str": "{\"exe_name\":\"AceKeeper.exe\"}"
+      },
+      {
+        "type": 9,
+        "description": "Kill process AceKeeperService.exe",
+        "action_json_str": "{\"exe_name\":\"AceKeeperService.exe\"}"
+      },
+      {
+        "type": 9,
+        "description": "Kill process Uninstall.exe",
+        "action_json_str": "{\"exe_name\":\"Uninstall.exe\",\"exe_dir\":\"%2\"}"
+	    },
+      {
+        "type": 9,
+        "description": "Kill process GameLoopVm.exe",
+        "action_json_str": "{\"exe_name\":\"GameLoopVm.exe\",\"exe_dir\":\"%2\"}"
+	    },
+      {
+        "type": 2,
+        "description": "Copy GameLoopLauncher.exe",
+        "action_json_str": "{\"from\":\"%1/GameLoopLauncher.exe\",\"to\":\"%2/GameLoopLauncher.exe\"}"
+      },
+      {
+        "type": 2,
+        "description": "Copy Uninstall.exe",
+        "action_json_str": "{\"from\":\"%1/Uninstall.exe\",\"to\":\"%2/Uninstall.exe\"}"
+      },
+      {
+        "type": 1,
+        "description": "Copy component files to target folder",
+        "action_json_str": "{\"from\":\"%1\",\"to\":\"%2/%5\"}"
+      },
+      {
+        "type": 2,
+        "description": "Copy apk.ico",
+        "action_json_str": "{\"from\":\"%1/resources/icon/apk.ico\",\"to\":\"%2/apk.ico\"}"
+      },
+	    {
+		    "type": 19,
+		    "description": "Add register upgrade time",
+		    "action_json_str": ""
+	    }
+    ]
+  }
+}
+
+
+
+=== GameLoopData app config ===
+
+Name                                   Length
+----                                   ------
+com.activision.callofduty.shooter.conf    156
+com.tencent.androws.conf                11119
+oat_file.conf                             202
+sdid.conf                                 119
+
+
+=== smk.conf readonly? ===
+Archive
+
+=== Disk ===
+
+        Used         Free
+        ----         ----
+316385509376 386160406528
+
+

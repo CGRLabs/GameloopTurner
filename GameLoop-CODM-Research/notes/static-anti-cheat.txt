@@ -1,0 +1,37 @@
+Static anti-cheat inspection - 2026-12-11
+=========================================
+
+Target files (host):
+  D:\Program Files\Tencent\GameLoop\Application\7.0.176.0\ACE-Trace.dll
+  D:\Program Files\Tencent\GameLoop\Application\7.0.176.0\TP3Helper.exe
+
+Method: raw binary search for URL-like strings
+  grep -a -oE "https?://[A-Za-z0-9./?=_%:-]{6,60}" <file>
+
+Result for BOTH files - identical set, all certificate infrastructure:
+
+  http://cacerts.digicert.com/DigiCertAssuredIDRootCA.crt
+  http://cacerts.digicert.com/DigiCertTrustedG4CodeSigningRSA4096SHA3...
+  http://cacerts.digicert.com/DigiCertTrustedG4TimeStampingRSA4096SHA...
+  http://cacerts.digicert.com/DigiCertTrustedRootG4.crt
+  http://crl3.digicert.com/DigiCertAssuredIDRootCA.crl
+  http://crl3.digicert.com/DigiCertTrustedG4CodeSigningRSA4096SHA384...
+  http://crl3.digicert.com/DigiCertTrustedG4TimeStampingRSA4096SHA256...
+  http://crl3.digicert.com/DigiCertTrustedRootG4.crl
+  http://crl4.digicert.com/DigiCertTrustedG4CodeSigningRSA4096SHA384...
+  http://ocsp.digicert.com
+  (TP3Helper.exe additionally: http://ns.adobe.com/xap/1.0/ - XMP metadata)
+
+Interpretation
+--------------
+These are code-signing certificate revocation / timestamp URLs embedded by the
+signing toolchain. They are NOT anti-cheat reporting endpoints. The absence of
+any other plaintext URL suggests the binaries are packed or encrypted, and that
+static string analysis is not a productive path.
+
+No anti-cheat component was modified, unpacked, hooked, or executed for this
+inspection. It was a read-only byte search.
+
+Next step: live passive observation via scripts/Capture-AntiCheatObservation.ps1
+(endpoints, timing, Pandora file changes), documented in
+docs/anti-cheat-observation.md.

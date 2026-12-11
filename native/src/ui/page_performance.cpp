@@ -184,13 +184,13 @@ void card_allocation(App& app) {
         if (alloc.cpu_cores && *alloc.cpu_cores > 0) {
             g_cores = static_cast<int>(*alloc.cpu_cores);
         } else if (!g_initialised) {
-            g_cores = std::min(6, max_c);
+            g_cores = std::clamp(app.recommended_cores(), 2, max_c);
         }
 
         if (alloc.memory_gb && *alloc.memory_gb > 0) {
             g_mem = static_cast<int>(*alloc.memory_gb);
         } else if (!g_initialised) {
-            g_mem = std::min(10, max_m);
+            g_mem = std::clamp(app.recommended_mem_gb(), 3, max_m);
         }
         g_initialised = true;
     }
@@ -205,12 +205,19 @@ void card_allocation(App& app) {
     const std::string ram_val = alloc.memory_gb
                                     ? (std::to_string(*alloc.memory_gb) + " GB")
                                     : std::string(tr("unset"));
-    char ram_desc[192];
+    char ram_desc[320];
     std::snprintf(ram_desc, sizeof(ram_desc),
-                  tr("Sets vm_memory_gb in GameLoop registry. Currently assigned: %s."),
-                  ram_val.c_str());
+                  tr("Sets vm_memory_gb in GameLoop registry. Measured: the guest used "
+                     "2.7 GB of 6 - more RAM only takes headroom from Windows. "
+                     "Recommended: %d GB. Currently assigned: %s."),
+                  app.recommended_mem_gb(), ram_val.c_str());
+    // The badge is the safety signal: past the evidence-backed recommendation
+    // the slider still works (the apply guard, not the slider, is what refuses
+    // an allocation the host cannot spare) but the user should see it.
+    const char* ram_badge =
+        g_mem > app.recommended_mem_gb() ? tr("ABOVE RECOMMENDED") : tr("LIVE SYNCED");
     slider_setting_row("ram", "\uE7F8", tr("VM Memory (RAM) Allocation"), ram_desc,
-                       &g_mem, 3, max_m, "GB", tr("LIVE SYNCED"));
+                       &g_mem, 3, max_m, "GB", ram_badge);
 
     ImGui::Dummy(ImVec2(0, 4));
 
@@ -218,13 +225,16 @@ void card_allocation(App& app) {
     const std::string cores_val = alloc.cpu_cores
                                       ? (std::to_string(*alloc.cpu_cores) + " Cores")
                                       : std::string(tr("unset"));
-    char cores_desc[192];
+    char cores_desc[320];
     std::snprintf(cores_desc, sizeof(cores_desc),
-                  tr("Allocates physical execution threads for the emulated Android subsystem "
-                     "(leaves 1 core free for Windows). Currently: %s."),
-                  cores_val.c_str());
+                  tr("Allocates physical execution threads for the emulated Android subsystem. "
+                     "Measured: CODM peaks at 3.56 of 4 vCPU - more is never used. "
+                     "Recommended: %d cores. Currently: %s."),
+                  app.recommended_cores(), cores_val.c_str());
+    const char* cores_badge =
+        g_cores > app.recommended_cores() ? tr("ABOVE RECOMMENDED") : tr("LIVE SYNCED");
     slider_setting_row("cores", "\uE945", tr("Virtual CPU Cores"), cores_desc,
-                       &g_cores, 2, max_c, tr("Cores"));
+                       &g_cores, 2, max_c, tr("Cores"), cores_badge);
 
     // Queue allocation changes if modified
     if (g_cores != old_cores || g_mem != old_mem) {

@@ -135,12 +135,27 @@ inline constexpr std::wstring_view kPrioBelow = L"below";
 // ── Host ─────────────────────────────────────────────────────────────────────
 
 struct HostResources {
-    int cores = 0;
+    int cores = 0;           // logical processors (threads) - what Windows sees
+    int physical_cores = 0;  // physical cores - what a VM can actually use
     int mem_gb = 0;
+    // Commit charge and commit limit in whole GB (GetPerformanceInfo). The pair
+    // is what decides whether the guest may take MORE RAM than it already has:
+    // physical free memory is misleading because standby cache counts as free
+    // while still being commit-charged. 0 = not measured, which every consumer
+    // treats as "unknown, do not block".
+    int commit_total_gb = 0;
+    int commit_limit_gb = 0;
 };
 
-// Logical processor count via GetSystemInfo, total physical RAM in whole GB
-// via GlobalMemoryStatusEx. mem_gb is floored, matching Python's // (1024**3).
+// Logical processor count via GetSystemInfo/GetActiveProcessorCount, physical
+// core count via GetLogicalProcessorInformationEx(RelationProcessorCore), and
+// total physical RAM in whole GB via GlobalMemoryStatusEx. mem_gb is floored,
+// matching Python's // (1024**3).
+//
+// The two core counts differ on SMT hosts (a 4C/8T i3-12100 reports 8 logical,
+// 4 physical). VM allocation is decided on PHYSICAL cores: measured CODM load
+// peaks at 3.56 of 4 vCPU, and handing the VM more threads than physical cores
+// only oversubscribes the ones Windows is already using.
 [[nodiscard]] HostResources host_resources();
 
 } // namespace glt::procs

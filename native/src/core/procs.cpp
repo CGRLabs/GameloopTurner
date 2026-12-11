@@ -13,6 +13,7 @@
 
 #include <algorithm>
 #include <map>
+#include <vector>
 
 namespace glt::procs {
 namespace {
@@ -581,6 +582,37 @@ HostResources host_resources() {
     ::GetSystemInfo(&si);
     out.cores = static_cast<int>(si.dwNumberOfProcessors);
 
+    // Physical cores, not threads. GetLogicalProcessorInformationEx returns
+    // one RelationProcessorCore entry per physical core (an SMT pair shares
+    // one), so a 4C/8T host yields 4. The VM's vCPU count is a slice of
+    // physical execution, and the measured CODM ceiling (3.56 of 4) is
+    // expressed in those units.
+    {
+        DWORD len = 0;
+        ::GetLogicalProcessorInformationEx(RelationProcessorCore, nullptr, &len);
+        if (len > 0) {
+            std::vector<unsigned char> buf(len);
+            if (::GetLogicalProcessorInformationEx(
+                    RelationProcessorCore,
+                    reinterpret_cast<PSYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX>(buf.data()),
+                    &len)) {
+                int physical = 0;
+                for (DWORD off = 0; off < len;) {
+                    const auto* e =
+                        reinterpret_cast<const SYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX*>(
+                            buf.data() + off);
+                    if (e->Size == 0) break;
+                    if (e->Relationship == RelationProcessorCore) ++physical;
+                    off += e->Size;
+                }
+                out.physical_cores = physical;
+            }
+        }
+    }
+    // If the query fails, assume no SMT rather than over-report: the logical
+    // count is the safe upper bound and keeps the VM caps conservative.
+    if (out.physical_cores <= 0) out.physical_cores = out.cores;
+
     // On a machine with more than 64 logical CPUs, GetSystemInfo reports only
     // the CURRENT processor group's count, and the VM slider would then cap
     // the allocation below what the hardware actually allows.
@@ -609,6 +641,26 @@ HostResources host_resources() {
     if (::GlobalMemoryStatusEx(&ms)) {
         // Floored whole GB, matching Python's // (1024**3).
         out.mem_gb = static_cast<int>(ms.ullTotalPhys / (1024ull * 1024ull * 1024ull));
+    }
+
+    // Commit charge / commit limit. This is the number that actually bounds a
+    // larger guest RAM allocation: the VM's memory is commit-charged whether or
+    // not the pages are resident, so a request that pushes charge past the
+    // limit makes Windows page even though ullAvailPhys looks healthy.
+    //
+    // GetPerformanceInfo lives in psapi; the header is already pulled in for
+    // the process-enumeration helpers above. A failure leaves both fields at 0,
+    // which every caller reads as "unknown" and therefore does not block.
+    {
+        PERFORMANCE_INFORMATION pi{};
+        pi.cb = sizeof(pi);
+        if (::GetPerformanceInfo(&pi, sizeof(pi))) {
+            const auto to_gb = [](SIZE_T bytes) -> int {
+                return static_cast<int>(bytes / (1024ull * 1024ull * 1024ull));
+            };
+            out.commit_total_gb = to_gb(pi.CommitTotal);
+            out.commit_limit_gb = to_gb(pi.CommitLimit);
+        }
     }
     return out;
 }

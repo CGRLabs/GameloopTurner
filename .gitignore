@@ -50,7 +50,7 @@ wheels/
 # These are produced by running the tuner against a real GameLoop install and
 # can contain keymap blobs and device identifiers.
 Configs.db
-Configs.db.bak-*
+Configs.db*
 smk.conf
 smk.conf.bak-*
 tuner-journal.json
@@ -80,3 +80,12 @@ Desktop.ini
 local_settings.py
 .ruff_cache/
 imgui.ini
+
+# ── Research payloads ────────────────────────────────────────────────────────
+# research/ itself IS committed - the notes, snapshots and analysis scripts
+# are the point. These two are the DOWNLOADED tools those notes analyse:
+# installers and their extracted Electron/.NET trees (node_modules, DLLs,
+# a 181 MB app binary) - ~668 MB of third-party binaries that would then
+# live in git history permanently. They stay on disk; they are not tracked.
+research/cod-smart-tool-2.1.2/
+research/xd-tools/

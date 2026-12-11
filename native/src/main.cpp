@@ -50,6 +50,7 @@
 #include "glt/core/perf.hpp"
 #include "glt/core/paths.hpp"
 #include "glt/core/preflight.hpp"
+#include "glt/core/procs.hpp"
 #include "glt/core/registry.hpp"
 #include "glt/core/report.hpp"
 
@@ -777,6 +778,9 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, LPWSTR, int) {
 
                         auto& jk = j["keymap"];
                         const std::wstring diag_db = glt::paths::appdata_db();
+                        // Tex ids the engine's jump table can fire on. Filled
+                        // below; the smk.conf block intersects it with the file.
+                        std::vector<int> diag_jump_tex;
                         if (diag_db.empty()) {
                             jk["error"] = "Configs.db not found";
                         } else {
@@ -797,6 +801,23 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, LPWSTR, int) {
                                 }
                                 jk["jump_mode_ids"] =
                                     glt::keymaps::jump_tags(con, glt::paths::kPkg);
+                                // "" = every mode: the report should name every
+                                // template the engine can jump on, not only the
+                                // ones that leave the current mode.
+                                diag_jump_tex =
+                                    glt::keymaps::jump_tex_ids(con, glt::paths::kPkg, "");
+                                jk["jump_tex_ids"] = diag_jump_tex;
+                                // Engine-side guard triggers (the ones the
+                                // keymap-lock script installs are named
+                                // _cache_upd/_cache_ins/_cache_del).
+                                jk["guard_triggers"] = json::array();
+                                for (const auto& r : con.query(
+                                         "SELECT name FROM sqlite_master WHERE type='trigger' "
+                                         "ORDER BY name")) {
+                                    if (!r.at(0).is_null()) {
+                                        jk["guard_triggers"].push_back(r.at(0).as_text());
+                                    }
+                                }
                                 jk["clarity"] =
                                     glt::perf::current_clarity(con, glt::paths::kPkg);
                                 jk["local_user_config"] =
@@ -823,6 +844,25 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, LPWSTR, int) {
                             jr["render_user_type"] = num(a.render_user_type);
                         }
 
+                        // Host shape + the evidence-backed VM allocation. The
+                        // Node UI has no Windows APIs, so the engine reports
+                        // them instead of the frontend guessing.
+                        {
+                            const auto h = glt::procs::host_resources();
+                            const auto rec = glt::perf::recommend_vm(
+                                h.physical_cores, h.cores, h.mem_gb);
+                            auto& jh = j["host"];
+                            jh["logical_cores"] = h.cores;
+                            jh["physical_cores"] = h.physical_cores;
+                            jh["memory_gb"] = h.mem_gb;
+                            auto& jv = j["vm_recommendation"];
+                            jv["cores"] = rec.cores;
+                            jv["memory_gb"] = rec.mem_gb;
+                            jv["max_cores"] = rec.max_cores;
+                            jv["max_memory_gb"] = rec.max_mem_gb;
+                            jv["reason"] = rec.reason;
+                        }
+
                         {
                             auto& jb = j["backups"];
                             jb["entries"] = json::array();
@@ -847,9 +887,20 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, LPWSTR, int) {
                                 if (glt::str::read_file(smk, text)) {
                                     const auto ids = glt::keymaps::tex_ids_in_text(text);
                                     js["template_count"] = ids.size();
+                                    // Dynamic list from the engine's own jump
+                                    // table. A GameLoop update that renumbers
+                                    // the triggers is followed automatically;
+                                    // the old hardcoded list went stale when
+                                    // modes became 13/2220/2221.
+                                    auto jump = diag_jump_tex;
+                                    if (jump.empty()) {
+                                        // Pre-ModeID builds: the historically
+                                        // known trigger ids.
+                                        jump = {10004, 10046, 30004, 30046};
+                                    }
+                                    js["jump_tex_ids"] = jump;
                                     js["jump_related_present"] = json::array();
-                                    for (const int id :
-                                         {10004, 10012, 10020, 10022, 10046, 30004, 30046}) {
+                                    for (const int id : jump) {
                                         if (std::find(ids.begin(), ids.end(), id) != ids.end()) {
                                             js["jump_related_present"].push_back(id);
                                         }

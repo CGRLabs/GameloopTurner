@@ -63,6 +63,49 @@ inline constexpr bool kFrameGenValue = false;
 // Current clarity tier, or -1 when unset / unparseable.
 [[nodiscard]] int current_clarity(const db::Connection& con, std::string_view pkg);
 
+// ── VM allocation guidance ──────────────────────────────────────────────────
+//
+// Measured on this engine (CODM, 4C/8T i3-12100, 15.7 GB host):
+//   * CODM peaks at 3.56 of 4 vCPU in fights and idles >50% in menus, so fewer
+//     than 4 starves it and more than 4 is never used.
+//   * The guest used at most 2.74 GB of its 6 GB while the host sat at
+//     20.6/23.6 GB committed. Raising guest RAM takes memory from the HOST and
+//     pushes it toward paging - the guest never touches the extra.
+// The recommendation is therefore a fixed, evidence-backed ceiling rather than
+// "host minus a bit": 4 cores (all physical on a 4C host) and 6 GB.
+struct VmAllocation {
+    int cores = 4;
+    int mem_gb = 6;
+    int max_cores = 4;
+    int max_mem_gb = 8;
+    std::string reason; // one line, shown in the UI next to the sliders
+};
+
+// Pure logic so it is unit-testable without Windows: physical_cores is the
+// GetLogicalProcessorInformationEx count, logical_cores the thread count, and
+// host_mem_gb the floor of physical RAM.
+[[nodiscard]] VmAllocation recommend_vm(int physical_cores, int logical_cores,
+                                       int host_mem_gb);
+
+// ── Commit headroom guard ───────────────────────────────────────────────────
+//
+// The static ceiling above is about what the guest can USE. This is about what
+// the HOST can SPARE right now, and the two disagree exactly when it matters.
+//
+// Measured on the reference machine (2026-12-10, CODM in foreground):
+//   commit charge 22.5 GB against a 23.6 GB commit limit = 1.1 GB of headroom,
+//   while 3.1 GB of physical memory was free. Raising the guest from 6 to 8 GB
+//   would add 2 GB of commit charge, i.e. straight past the limit and into
+//   paging - paging stutter costs far more than the extra guest RAM could ever
+//   buy, and the guest never used more than 2.7 GB anyway.
+//
+// The guard therefore prices only the DELTA (requested minus what GameLoop
+// already holds), so re-applying an unchanged allocation can never fail, and
+// skips entirely when any input is unknown (0 = not measured). Returns "" when
+// the request is safe, otherwise a one-line reason the UI shows verbatim.
+[[nodiscard]] std::string mem_headroom_error(int requested_gb, int current_gb,
+                                             int commit_total_gb, int commit_limit_gb);
+
 // ── Operations ───────────────────────────────────────────────────────────────
 
 // Set `clarity`. Uses read-modify-write so every other field GameLoop keeps in

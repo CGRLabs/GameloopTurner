@@ -4,6 +4,7 @@
 
 #include <nlohmann/json.hpp>
 
+#include <algorithm>
 #include <map>
 
 namespace glt::perf {
@@ -36,6 +37,64 @@ std::string describe_before(const json& j, std::string_view key) {
 
 } // namespace
 
+VmAllocation recommend_vm(int physical_cores, int logical_cores, int host_mem_gb) {
+    VmAllocation out;
+
+    int phys = physical_cores;
+    // Unknown physical count: split the thread count in half (the SMT shape of
+    // every consumer CPU this ships to), never below one.
+    if (phys <= 0) phys = logical_cores > 1 ? logical_cores / 2 : 1;
+    if (phys < 1) phys = 1;
+
+    // More vCPU than physical cores only oversubscribes the ones Windows is
+    // already using, and the measured guest peak was 3.56 of 4.
+    out.max_cores = phys;
+    out.cores = std::min(4, phys);
+
+    // Leave at least 6 GB to Windows, and never give the VM more than 8 GB:
+    // the guest never used more than ~3 GB.
+    out.max_mem_gb = std::min(8, std::max(3, host_mem_gb - 6));
+    if (host_mem_gb >= 12) {
+        out.mem_gb = 6;
+    } else if (host_mem_gb >= 8) {
+        out.mem_gb = 4;
+    } else {
+        out.mem_gb = 3;
+    }
+    out.mem_gb = std::clamp(out.mem_gb, 3, out.max_mem_gb);
+
+    out.reason = "Measured: CODM peaks at 3.56 of 4 vCPU and used 2.7 GB of guest "
+                 "RAM. Recommend " +
+                 std::to_string(out.cores) + " cores / " + std::to_string(out.mem_gb) +
+                 " GB; more only takes headroom from Windows.";
+    return out;
+}
+
+std::string mem_headroom_error(int requested_gb, int current_gb, int commit_total_gb,
+                                int commit_limit_gb) {
+    // No change requested: always writable. This is the contract that lets a
+    // user re-apply an untouched slider without an error, and it also makes the
+    // guard a no-op when GameLoop is closed and the guest is not charged.
+    if (requested_gb <= current_gb) return {};
+
+    // Unknown measurements degrade to "allow" rather than "refuse": a guard
+    // that fires on a failed query would block the feature for no reason.
+    if (commit_total_gb <= 0 || commit_limit_gb <= 0) return {};
+
+    // One GB of commit headroom is kept for Windows itself. Without it the
+    // machine sits exactly on the edge and any background app tips it over.
+    constexpr int kReserveGb = 1;
+    const int after = commit_total_gb + (requested_gb - current_gb);
+    if (after <= commit_limit_gb - kReserveGb) return {};
+
+    return "raising the guest to " + std::to_string(requested_gb) +
+           " GB would commit " + std::to_string(after) + " GB against a " +
+           std::to_string(commit_limit_gb) +
+           " GB limit (headroom is " + std::to_string(commit_limit_gb - commit_total_gb) +
+           " GB). Windows would page. Close background apps first, or keep " +
+           std::to_string(current_gb) + " GB - the guest only ever used 2.7 GB.";
+}
+
 std::string explain(std::string_view key) {
     for (const auto& [k, v] : explain_table()) {
         if (k == key) return v;
@@ -66,9 +125,11 @@ const std::vector<std::pair<std::string, std::string>>& explain_table() {
          "CPU decode of flat VIDEO clips (lobby/killcam) only - not 3D "
          "rendering. Leave ON."},
         {std::string("cores"),
-         "VM CPU slice. Max sensible = host cores - 1. Needs GameLoop restart."},
+         "VM CPU slice. Measured: CODM peaks at 3.56 of 4 vCPU - 4 is the sweet "
+         "spot, and never more than the physical core count. Needs GameLoop restart."},
         {std::string("mem_gb"),
-         "VM RAM slice. Max sensible = host GB - 2. Needs GameLoop restart."},
+         "VM RAM slice. Measured: the guest used 2.7 GB of 6 - more RAM only "
+         "takes headroom from Windows. Needs GameLoop restart."},
     };
     return kTable;
 }

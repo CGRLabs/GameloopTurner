@@ -58,7 +58,7 @@ void keymap_state_card(App& app) {
                             "many switch rules it carries, and how many jump-trigger Tex "
                             "templates the engine can use to change the layout."));
 
-    widgets::kv_row(tr("Active mode"), lm);
+    widgets::kv_row(tr("Current mode"), lm);
 
     std::string name = "-", rules = "-";
     for (const auto& s : d.solutions) {
@@ -70,18 +70,18 @@ void keymap_state_card(App& app) {
         }
         if (is_active) break;
     }
-    widgets::kv_row(tr("Active layout"), name);
-    widgets::kv_row(tr("Switch rules"), rules);
+    widgets::kv_row(tr("Current layout"), name);
+    widgets::kv_row(tr("Smart rules"), rules);
 
     int layouts = 0;
     for (const auto& s : d.solutions) {
         if (s.mode == lm) ++layouts;
     }
-    widgets::kv_row(tr("Layouts in mode"), std::to_string(layouts));
+    widgets::kv_row(tr("Saved layouts"), std::to_string(layouts));
 
-    widgets::kv_row(tr("Jump triggers"),
-                    std::to_string(d.jump_tex_ids.size()) + " Tex id(s)");
-    widgets::kv_row(tr("smk.conf lock"), d.smk_readonly ? tr("read-only") : tr("writable"));
+    widgets::kv_row(tr("Scene triggers"),
+                    std::to_string(d.jump_tex_ids.size()) + " " + tr("screen template(s)"));
+    widgets::kv_row(tr("Template lock"), d.smk_readonly ? tr("locked") : tr("writable"));
 
     theme::end_card();
     ImGui::Dummy(ImVec2(0, 10));

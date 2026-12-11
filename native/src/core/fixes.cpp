@@ -510,7 +510,10 @@ std::vector<std::string> apply_alloc(int cores, int mem_gb, bool dry_run) {
 
     reg::HostResources h;
     h.cores = host.cores;
+    h.physical_cores = host.physical_cores;
     h.mem_gb = host.mem_gb;
+    h.commit_total_gb = host.commit_total_gb;
+    h.commit_limit_gb = host.commit_limit_gb;
 
     // Throws when the request would starve Windows; the UI shows the message.
     auto notes = reg::set_perf(cores, mem_gb, h);

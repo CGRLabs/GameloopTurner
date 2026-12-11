@@ -10,7 +10,31 @@ Every change is **backup-first + verified + revertible**.
 | `Backup-GameLoopSettings.ps1` | Exports `HKCU\Software\Tencent\GameLoop` to `backups\GameLoop-<stamp>.reg` + readable `.txt` | No registry writes |
 | `Set-GameLoopRender.ps1` | Sets `RenderMode` / `RenderUserType` / `ShowFps` only, with backup + re-read verify | Yes, 3 values max |
 | `Restore-GameLoopSettings.ps1` | Restores a `.reg` (backs up current first, so restore is itself reversible) | Yes, via `reg.exe import` |
+| `Get-EmulatorDiagnosis.ps1` | Read-only limiter report: VBS/HVCI state, WHPX vs VT-x, host-vs-guest resource balance, memory pressure, USB suspend, oversampling | **No writes at all** |
+| `Measure-CodmLoad.ps1` | One CSV row per run: host CPU per process, GPU, memory, guest RAM, CODM RSS/CPU, render buffer, vsync | **No writes at all** |
+| `Force-KeymapLock.ps1` | Disables keymap auto-switching: flattens layouts, installs official-row guard triggers, blinds `smk.conf` jump templates and locks it read-only. `-Verify` reports the lock state (no elevation needed); `-Revert` undoes. | `Configs.db` + `smk.conf`, backed up first |
 | `backups/` | Timestamped `.reg` + `.txt` pairs | — |
+| `measurements/` | `codm-load.csv`, one row per run | — |
+
+## Measuring instead of guessing
+
+`Get-EmulatorDiagnosis.ps1` answers "what is actually limiting this machine?"
+`Measure-CodmLoad.ps1` answers "did that change help?"
+
+The intended loop for any A/B:
+
+```powershell
+.\Measure-CodmLoad.ps1            # baseline
+# ... apply exactly one change, restart GameLoop ...
+.\Measure-CodmLoad.ps1            # after
+```
+
+Both scripts discover the install from the `GameLoopService` image path, so they
+work on machines with a different drive letter or GameLoop version. Neither
+writes to the registry, the database, or the game.
+
+`Measure-CodmLoad.ps1` returns `-` for guest fields when CODM is not running —
+that is expected, not an error.
 
 ## Values touched (and ONLY these)
 

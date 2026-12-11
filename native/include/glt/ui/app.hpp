@@ -214,6 +214,10 @@ public:
     [[nodiscard]] const procs::HostResources& host() const { return host_; }
     [[nodiscard]] int max_cores() const;
     [[nodiscard]] int max_mem_gb() const;
+    // Evidence-backed VM allocation for this host (4 cores / 6 GB on a
+    // 4C/8T 15.7 GB machine). See perf::recommend_vm.
+    [[nodiscard]] int recommended_cores() const;
+    [[nodiscard]] int recommended_mem_gb() const;
 
     // Refreshes host_ off the render thread. Cheap, but not free.
     void refresh_host();

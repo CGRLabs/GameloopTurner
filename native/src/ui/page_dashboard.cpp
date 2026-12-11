@@ -162,7 +162,9 @@ void card_allocation(const App::Dashboard& d, const App& app) {
     ImGui::PopStyleColor();
     ImGui::PopFont();
     widgets::help_marker(tr("How much of your PC's CPU and RAM GameLoop's VM gets. "
-                         "Leave 1 core and 2 GB for Windows. Needs GameLoop restart."));
+                         "Measured: CODM peaks at 3.56 of 4 vCPU and used 2.7 GB of "
+                         "guest RAM - more only takes headroom from Windows. Needs "
+                         "GameLoop restart."));
 
     ImGui::SameLine(0, 10.0f);
     widgets::status_pill(tr("REGISTRY SYNCED"), col(theme::kAccent), col(theme::kAccentDim));
@@ -170,7 +172,9 @@ void card_allocation(const App::Dashboard& d, const App& app) {
     ImGui::Dummy(ImVec2(0, 6));
 
     const float cores_val = static_cast<float>(d.alloc.cpu_cores.value_or(0));
-    const float cores_max = static_cast<float>(app.host().cores);
+    // The VM's slice is measured in physical cores, not SMT threads.
+    const float cores_max = static_cast<float>(
+        app.host().physical_cores > 0 ? app.host().physical_cores : app.host().cores);
     widgets::gauge(tr("CPU Cores"), cores_val, cores_max, tr("Cores"));
 
     ImGui::Dummy(ImVec2(0, 4));
@@ -178,6 +182,12 @@ void card_allocation(const App::Dashboard& d, const App& app) {
     const float mem_val = static_cast<float>(d.alloc.memory_gb.value_or(0));
     const float mem_max = static_cast<float>(app.host().mem_gb);
     widgets::gauge(tr("RAM (GB)"), mem_val, mem_max, "GB");
+
+    ImGui::Dummy(ImVec2(0, 4));
+
+    widgets::kv_row(tr("Measured sweet spot"),
+                    std::to_string(app.recommended_cores()) + " cores / " +
+                        std::to_string(app.recommended_mem_gb()) + " GB");
 
     ImGui::Dummy(ImVec2(0, 6));
 
@@ -312,23 +322,23 @@ void card_keymap(const App::Dashboard& d) {
 
     ImGui::SameLine(0, 10.0f);
     if (ks.flat) {
-        widgets::status_pill(tr("ANTI-SHAKE STABLE"), col(theme::kOk), col(theme::kOkBg));
+        widgets::status_pill(tr("KEYS STAY FIXED"), col(theme::kOk), col(theme::kOkBg));
     } else {
-        widgets::status_pill(tr("AUTO-SWITCH ACTIVE"), col(theme::kWarn), col(theme::kWarnBg));
+        widgets::status_pill(tr("KEYS CAN CHANGE"), col(theme::kWarn), col(theme::kWarnBg));
     }
 
     ImGui::Dummy(ImVec2(0, 6));
 
-    widgets::kv_row(tr("Active Mode"),
+    widgets::kv_row(tr("Current mode"),
                     ks.mode == "145" ? tr("145 (Multiplayer / General)") : ks.mode.c_str());
-    widgets::kv_row(tr("Layout Name"), ks.name);
+    widgets::kv_row(tr("Current layout"), ks.name);
 
     const ImVec4 rule_col = ks.flat ? col(theme::kOk) : col(theme::kWarn);
     const std::string rules_label =
         ks.rules + (ks.flat
-                        ? std::string(" (") + tr("0 rules - immune to layout jumping") + ")"
-                        : std::string(" ") + tr("rules (can auto-switch)"));
-    widgets::kv_row(tr("Switch Rules"), rules_label, &rule_col);
+                        ? std::string(" (") + tr("keys stay fixed") + ")"
+                        : std::string(" ") + tr("rules (keys can change by scene)"));
+    widgets::kv_row(tr("Smart rules"), rules_label, &rule_col);
 
     ImGui::EndChild();
     ImGui::PopStyleVar(3);

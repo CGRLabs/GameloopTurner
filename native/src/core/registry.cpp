@@ -1,9 +1,11 @@
 #include "glt/core/registry.hpp"
 
 #include "glt/core/log.hpp"
+#include "glt/core/perf.hpp"
 
 #include <windows.h>
 
+#include <algorithm>
 #include <cstring>
 #include <stdexcept>
 
@@ -212,18 +214,42 @@ std::wstring render_user_label(const RegValue& v) {
 }
 
 std::vector<std::string> set_perf(int cores, int mem_gb, const HostResources& host) {
-    // Refuse allocations that leave nothing for Windows. registry.py raised
-    // ValueError with these messages and the UI printed them verbatim.
-    if (host.cores > 0 && cores > host.cores - 1) {
+    // Refuse allocations above the measured-safe ceiling. The old guard was
+    // "host - 1 cores / host - 2 GB", which on a 4C/8T 15.7 GB machine allowed
+    // 7 cores / 13 GB - far past what CODM can use (3.56 of 4 vCPU, 2.7 GB)
+    // and straight into host paging.
+    const auto rec = perf::recommend_vm(host.physical_cores, host.cores, host.mem_gb);
+    const auto cur = perf_allocation();
+    // A value GameLoop already has stays writable even if it predates the new
+    // ceiling, so re-applying an untouched slider cannot fail.
+    const int max_cores =
+        std::max(rec.max_cores, static_cast<int>(cur.cpu_cores.value_or(0)));
+    const int max_mem =
+        std::max(rec.max_mem_gb, static_cast<int>(cur.memory_gb.value_or(0)));
+
+    if (cores > max_cores) {
         throw std::runtime_error("cores " + std::to_string(cores) +
-                                 " leaves no CPU for Windows (host " +
-                                 std::to_string(host.cores) + ")");
+                                 " exceeds the measured-safe maximum (" +
+                                 std::to_string(max_cores) + ", host " +
+                                 std::to_string(host.physical_cores) +
+                                 " physical cores)");
     }
-    if (host.mem_gb > 0 && mem_gb > host.mem_gb - 2) {
+    if (mem_gb > max_mem) {
         throw std::runtime_error("mem " + std::to_string(mem_gb) +
-                                 "GB leaves no RAM for Windows (host " +
+                                 "GB exceeds the measured-safe maximum (" +
+                                 std::to_string(max_mem) + "GB, host " +
                                  std::to_string(host.mem_gb) + "GB)");
     }
+
+    // Second, DYNAMIC guard: the ceiling above is what the guest can use, this
+    // is what the host can spare right now. Raising RAM is the one allocation
+    // change that can actively hurt (measured: 22.5 GB committed against a
+    // 23.6 GB limit), so the delta is priced against live commit charge. `cur`
+    // is the pre-write snapshot taken at the top of this function.
+    const std::string headroom = perf::mem_headroom_error(
+        mem_gb, static_cast<int>(cur.memory_gb.value_or(0)), host.commit_total_gb,
+        host.commit_limit_gb);
+    if (!headroom.empty()) throw std::runtime_error(headroom);
 
     std::vector<std::string> notes;
     if (write_qword_create(kCommon, kPerfCores, cores)) {
@@ -238,6 +264,26 @@ std::vector<std::string> set_perf(int cores, int mem_gb, const HostResources& ho
         notes.push_back("PerformanceMemoryGb FAILED");
         log::error("registry write PerformanceMemoryGb failed");
     }
+
+    // Re-read and prove it. RegSetValueExW reporting ERROR_SUCCESS only means
+    // the bytes left our buffer; every other write path in this repo re-reads
+    // through a fresh query, and the registry path must not be the exception.
+    // A write that "succeeded" but did not stick is worse than a failure,
+    // because the user would walk away believing the allocation changed.
+    const auto v_cores = read_qword(kCommon, kPerfCores);
+    const auto v_mem = read_qword(kCommon, kPerfMemGb);
+    if (!v_cores || static_cast<int>(*v_cores) != cores) {
+        throw std::runtime_error("PerformanceCpuCoreNum did not verify: wrote " +
+                                 std::to_string(cores) + ", re-read " +
+                                 (v_cores ? std::to_string(*v_cores) : std::string("unset")));
+    }
+    if (!v_mem || static_cast<int>(*v_mem) != mem_gb) {
+        throw std::runtime_error("PerformanceMemoryGb did not verify: wrote " +
+                                 std::to_string(mem_gb) + ", re-read " +
+                                 (v_mem ? std::to_string(*v_mem) : std::string("unset")));
+    }
+    notes.push_back("verify: re-read " + std::to_string(*v_cores) + "c/" +
+                    std::to_string(*v_mem) + "GB -> OK");
     return notes;
 }
 

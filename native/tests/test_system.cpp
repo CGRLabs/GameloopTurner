@@ -146,6 +146,9 @@ GLT_TEST(ProcHost, resources_are_sane) {
     const auto h = procs::host_resources();
     // Every machine this ships to has more than 1 core and more than 1 GB.
     CHECK(h.cores >= 1);
+    CHECK(h.physical_cores >= 1);
+    // SMT threads never outnumber physical cores.
+    CHECK(h.physical_cores <= h.cores);
     CHECK(h.mem_gb >= 1);
 }
 

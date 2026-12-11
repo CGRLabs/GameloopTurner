@@ -101,14 +101,20 @@ struct PerfAllocation {
 // ── Guarded write ────────────────────────────────────────────────────────────
 
 struct HostResources {
-    int cores = 0;
+    int cores = 0;          // logical processors
+    int physical_cores = 0;  // physical cores; 0 falls back to cores/2
     int mem_gb = 0;
+    // Commit charge / limit, mirrored from procs::HostResources so the guard
+    // can price the delta. 0 = unknown, which skips the check (see
+    // perf::mem_headroom_error).
+    int commit_total_gb = 0;
+    int commit_limit_gb = 0;
 };
 
-// Throws std::runtime_error when the request would starve Windows:
-//   cores > host_cores − 1  or  mem_gb > host_mem_gb − 2
-// The Python build raised ValueError with exactly these messages, and the UI
-// surfaces the text, so the wording is preserved.
+// Throws std::runtime_error when the request exceeds the measured-safe
+// ceiling (perf::recommend_vm): more vCPU than physical cores, or more RAM
+// than the host can spare. A value GameLoop already has is always writable.
+// The Python build raised ValueError and the UI surfaces the text.
 [[nodiscard]] std::vector<std::string> set_perf(int cores, int mem_gb,
                                                 const HostResources& host);
 

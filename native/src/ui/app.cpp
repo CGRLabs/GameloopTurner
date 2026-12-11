@@ -302,8 +302,20 @@ int App::pending_count() const {
 
 // ── Host ─────────────────────────────────────────────────────────────────────
 
+int App::recommended_cores() const {
+    return perf::recommend_vm(host_.physical_cores, host_.cores, host_.mem_gb).cores;
+}
+
+int App::recommended_mem_gb() const {
+    return perf::recommend_vm(host_.physical_cores, host_.cores, host_.mem_gb).mem_gb;
+}
+
 int App::max_cores() const {
-    int c = std::max(2, host_.cores - 1);
+    // The evidence-backed ceiling, not "host threads - 1". A current value
+    // above it stays selectable so the slider can still show (and re-apply)
+    // an allocation GameLoop already has.
+    int c = std::max(2, perf::recommend_vm(host_.physical_cores, host_.cores,
+                                          host_.mem_gb).max_cores);
     if (dash_.alloc.cpu_cores && *dash_.alloc.cpu_cores > c) {
         c = static_cast<int>(*dash_.alloc.cpu_cores);
     }
@@ -311,7 +323,8 @@ int App::max_cores() const {
 }
 
 int App::max_mem_gb() const {
-    int m = std::max(3, host_.mem_gb - 2);
+    int m = std::max(3, perf::recommend_vm(host_.physical_cores, host_.cores,
+                                          host_.mem_gb).max_mem_gb);
     if (dash_.alloc.memory_gb && *dash_.alloc.memory_gb > m) {
         m = static_cast<int>(*dash_.alloc.memory_gb);
     }

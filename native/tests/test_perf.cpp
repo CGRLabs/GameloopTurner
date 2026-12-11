@@ -126,6 +126,94 @@ GLT_TEST(PerfExplains, unknown_key_returns_empty) {
     CHECK_EQ(explain("no_such_flag"), std::string(""));
 }
 
+// ── VM allocation guidance ──────────────────────────────────────────────────
+
+GLT_TEST(VmRecommend, the_measured_machine_gets_4_cores_and_6gb) {
+    // 4C/8T i3-12100, 15.7 GB host: CODM peaked at 3.56 of 4 vCPU and used
+    // 2.7 GB of guest RAM, so 4 / 6 is the evidence-backed pick.
+    const auto r = recommend_vm(4, 8, 15);
+    CHECK_EQ(r.cores, 4);
+    CHECK_EQ(r.mem_gb, 6);
+    CHECK_EQ(r.max_cores, 4);   // never more vCPU than physical cores
+    CHECK_EQ(r.max_mem_gb, 8);  // hard cap - the guest never used more than ~3
+    CHECK(!r.reason.empty());
+}
+
+GLT_TEST(VmRecommend, a_bigger_host_still_does_not_get_more_than_4_cores) {
+    // The guest idles >50% in menus; more vCPU is never used and only
+    // oversubscribes the host.
+    const auto r = recommend_vm(8, 16, 32);
+    CHECK_EQ(r.cores, 4);
+    CHECK_EQ(r.max_cores, 8);
+    CHECK_EQ(r.mem_gb, 6);
+}
+
+GLT_TEST(VmRecommend, a_small_host_stays_conservative) {
+    // 8 GB host: leave ≥ 6 GB to Windows, so the VM gets 3 GB.
+    const auto r = recommend_vm(2, 4, 8);
+    CHECK_EQ(r.cores, 2);   // fewer physical cores than the 4-core sweet spot
+    CHECK_EQ(r.max_cores, 2);
+    CHECK_EQ(r.mem_gb, 3);
+    CHECK_EQ(r.max_mem_gb, 3);
+}
+
+GLT_TEST(VmRecommend, falls_back_when_the_physical_count_is_unknown) {
+    // A failed GetLogicalProcessorInformationEx must not make the cap 1.
+    const auto r = recommend_vm(0, 8, 16);
+    CHECK_EQ(r.max_cores, 4);
+    CHECK_EQ(r.cores, 4);
+}
+
+GLT_TEST(VmRecommend, a_12gb_host_can_use_the_6gb_recommendation) {
+    const auto r = recommend_vm(4, 8, 12);
+    CHECK_EQ(r.mem_gb, 6);
+    CHECK_EQ(r.max_mem_gb, 6);
+}
+
+// ── Commit headroom guard ───────────────────────────────────────────────────
+
+GLT_TEST(Headroom, an_unchanged_allocation_always_passes) {
+    // The contract that lets an untouched slider be re-applied: pricing only
+    // the delta means a no-op request can never be refused, however tight the
+    // machine is. This is also why a closed GameLoop (no guest charge) never
+    // trips the guard when the value is unchanged.
+    CHECK_EQ(mem_headroom_error(6, 6, 22, 23), std::string(""));
+    CHECK_EQ(mem_headroom_error(4, 6, 22, 23), std::string(""));
+}
+
+GLT_TEST(Headroom, unknown_measurements_never_block) {
+    // A failed GetPerformanceInfo leaves both fields at 0. Degrading to
+    // "allow" keeps the feature working; degrading to "refuse" would break it
+    // for no reason on a machine we simply could not measure.
+    CHECK_EQ(mem_headroom_error(8, 6, 0, 0), std::string(""));
+    CHECK_EQ(mem_headroom_error(8, 6, 22, 0), std::string(""));
+    CHECK_EQ(mem_headroom_error(8, 6, 0, 23), std::string(""));
+}
+
+GLT_TEST(Headroom, the_measured_machine_cannot_take_more_ram) {
+    // 2026-12-10 capture: 22 GB charged against a 23 GB limit, guest at 6 GB.
+    // 6 -> 8 GB adds 2 GB of charge: 24 > 23 - 1, so it must be refused with
+    // a reason, because the extra guest RAM would be paid for by paging.
+    CHECK(!mem_headroom_error(8, 6, 22, 23).empty());
+    // ...but the guest never used more than 2.7 GB, so 6 GB stays writable.
+    CHECK_EQ(mem_headroom_error(6, 6, 22, 23), std::string(""));
+}
+
+GLT_TEST(Headroom, a_quiet_machine_can_take_more_ram) {
+    // Same request, machine with room: 12 + 2 = 14 <= 23 - 1. Giving the guest
+    // MORE RAM is allowed exactly when the host can actually spare it, which
+    // is the whole point of measuring instead of hard-coding a ceiling.
+    CHECK_EQ(mem_headroom_error(8, 6, 12, 23), std::string(""));
+}
+
+GLT_TEST(Headroom, the_reserve_is_held_back_for_windows) {
+    // 13 + 6 = 19 <= 23 - 1 = 22: fine.
+    CHECK_EQ(mem_headroom_error(12, 6, 13, 23), std::string(""));
+    // 17 + 6 = 23 > 22: refused, even though it is still inside the limit -
+    // Windows gets nothing left to work with.
+    CHECK(!mem_headroom_error(12, 6, 17, 23).empty());
+}
+
 // ── Constants ────────────────────────────────────────────────────────────────
 
 GLT_TEST(PerfConstants, tier_and_flag_values_match_the_spec) {

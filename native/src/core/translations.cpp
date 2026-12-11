@@ -33,6 +33,7 @@ namespace data {
 // English is not a table: it is the key space itself (i18n.hpp).
 
 constexpr const char* const kKeys[] = {
+    "ABOVE RECOMMENDED",
     "%d fps",
     "%d ms",
     "(this build)",
@@ -276,6 +277,7 @@ constexpr std::size_t kKeyCount = sizeof(kKeys) / sizeof(kKeys[0]);
 
 // العربية (ar)
 constexpr const char* const kAr[] = {
+    "ABOVE RECOMMENDED",
     "",
     "",
     "",
@@ -517,6 +519,7 @@ constexpr const char* const kAr[] = {
 
 // Español (es)
 constexpr const char* const kEs[] = {
+    "ABOVE RECOMMENDED",
     "",
     "",
     "",
@@ -758,6 +761,7 @@ constexpr const char* const kEs[] = {
 
 // Português (BR) (pt)
 constexpr const char* const kPt[] = {
+    "ABOVE RECOMMENDED",
     "",
     "",
     "",
@@ -999,6 +1003,7 @@ constexpr const char* const kPt[] = {
 
 // Bahasa Indonesia (id)
 constexpr const char* const kId[] = {
+    "ABOVE RECOMMENDED",
     "",
     "",
     "",
@@ -1240,6 +1245,7 @@ constexpr const char* const kId[] = {
 
 // Русский (ru)
 constexpr const char* const kRu[] = {
+    "ABOVE RECOMMENDED",
     "",
     "",
     "",
@@ -1481,6 +1487,7 @@ constexpr const char* const kRu[] = {
 
 // Türkçe (tr)
 constexpr const char* const kTr[] = {
+    "ABOVE RECOMMENDED",
     "",
     "",
     "",
@@ -1722,6 +1729,7 @@ constexpr const char* const kTr[] = {
 
 // Tiếng Việt (vi)
 constexpr const char* const kVi[] = {
+    "ABOVE RECOMMENDED",
     "",
     "",
     "",

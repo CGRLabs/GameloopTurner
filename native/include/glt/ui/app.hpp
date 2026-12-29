@@ -36,6 +36,7 @@
 #include "glt/core/preflight.hpp"
 #include "glt/core/procs.hpp"
 #include "glt/core/registry.hpp"
+#include "glt/core/settings.hpp"
 #include "glt/core/update.hpp"
 
 namespace glt::ui {
@@ -46,11 +47,11 @@ enum class Page {
     Dashboard,
     Keymaps,
     Performance,
-    VmPriority,
+    VmPriority, // folded into Performance's tabs; kept for compatibility
     Network,
     Backups,
+    Settings,
     Logs,
-    About,
 };
 
 [[nodiscard]] const char* page_title(Page p);
@@ -86,8 +87,17 @@ public:
     App& operator=(const App&) = delete;
 
     // ── Lifecycle ──────────────────────────────────────────────────────────
-    void startup();   // detect_applied + baseline + start the drift monitor
-    void shutdown();  // stop threads, flush the queue
+    void startup();           // lightweight headless init for CLI commands
+    void startup_gui_async(); // non-blocking init with progress for the intro
+    void shutdown();          // stop threads, join workers, flush the queue
+
+    // Startup progress (0..4 steps; intro polls these without blocking).
+    [[nodiscard]] int startup_steps_done() const { return startup_steps_done_.load(); }
+    [[nodiscard]] bool startup_finished() const { return startup_finished_.load(); }
+
+    // Intro replay trigger (Settings -> "Play Intro").
+    void request_intro_replay() { intro_replay_.store(true); }
+    bool consume_intro_replay() { return intro_replay_.exchange(false); }
 
     // ── Language (i18n) ──────────────────────────────────────────────────
     [[nodiscard]] std::string_view language() const { return language_; }
@@ -108,6 +118,8 @@ public:
     void clear_log();
 
     [[nodiscard]] const std::vector<LogEntry>& log_entries() const { return log_entries_; }
+    [[nodiscard]] std::vector<LogEntry> log_snapshot() const;
+    [[nodiscard]] std::size_t log_count() const;
     [[nodiscard]] bool log_auto_scroll() const { return log_auto_scroll_; }
     void set_log_auto_scroll(bool v) { log_auto_scroll_ = v; }
 
@@ -121,7 +133,9 @@ public:
     void set_clarity_pending(int level, bool on);
     void clear_pending();
 
-    [[nodiscard]] bool is_pending(fixes::Key k) const;
+    [[nodiscard]] bool is_pending(fixes::Key k) const; // queued for Apply
+    [[nodiscard]] bool is_queued(fixes::Key k) const;
+    [[nodiscard]] bool is_applied(fixes::Key k) const; // currently applied on system
     [[nodiscard]] bool alloc_pending() const { return alloc_pending_; }
     [[nodiscard]] int alloc_cores() const { return alloc_cores_; }
     [[nodiscard]] int alloc_mem_gb() const { return alloc_mem_gb_; }
@@ -132,12 +146,28 @@ public:
     // (allocation, clarity), matching the Python button.
     [[nodiscard]] int pending_count() const;
 
-    // ── Dry run ────────────────────────────────────────────────────────────
-    [[nodiscard]] bool dry_run() const { return dry_run_; }
-    void set_dry_run(bool v) { dry_run_ = v; }
+    // ── Settings & dry-run ─────────────────────────────────────────────────
+    [[nodiscard]] settings::UserSettings app_settings() const { return settings::get(); }
+    void save_app_settings(const settings::UserSettings& s, bool rescan_paths = false);
+    void reset_app_settings();
+    void reload_locations(); // invalidate cache + re-scan paths + re-baseline
+    void refresh_discovered_installs();
+    [[nodiscard]] const std::vector<std::wstring>& discovered_installs() const {
+        return discovered_installs_;
+    }
+
+    [[nodiscard]] bool dry_run() const { return settings::get().dry_run; }
+    void set_dry_run(bool v);
 
     // ── Actions (all return immediately; progress streams to the log) ───────
     void apply_all();
+    void apply_fixes(std::vector<fixes::Key> keys); // apply an explicit set immediately
+    void quick_apply_fix(fixes::Key k) { apply_fixes({k}); }
+    // True when auto-switch protection is already fully in place.
+    [[nodiscard]] bool keymap_protected() const { return dash_.keymap_protected; }
+    // Power-user escape hatch (Advanced): re-run the chain even when it looks
+    // protected (e.g. after a GameLoop update or a manual file edit).
+    void reapply_protection() { start_apply_flow({fixes::Key::AutoSwitch}, false, true); }
     void close_gameloop();
     void launch_gameloop();
     void revert_all();
@@ -164,9 +194,13 @@ public:
         std::wstring setup_path;
     };
     void check_update(bool manual);
-    // Downloads (if needed) and, after a confirm prompt, launches the setup
-    // and requests app exit.
-    void install_update();
+    // Downloads (if needed) and installs a verified release. With auto_mode,
+    // skips the confirmation prompt (used by the startup auto-updater); the
+    // SHA-256 digest is still mandatory before anything is launched.
+    void install_update(bool auto_mode = false);
+    // Called from the frame loop after startup/intro/guide: checks on launch
+    // and installs automatically when enabled in settings.
+    void maybe_auto_update();
     [[nodiscard]] const UpdateState& update() const { return update_; }
 
     // Set by install_update after the installer is launched; the frame loop
@@ -209,6 +243,12 @@ public:
     void refresh_network();
     [[nodiscard]] const NetworkInfo& network() const { return network_; }
     [[nodiscard]] NetworkInfo& network_mut() { return network_; }
+    void flush_dns_async();
+    void apply_guest_dns(std::string dns1, std::string dns2);
+    void refresh_guest_dns();
+    [[nodiscard]] const std::pair<std::string, std::string>& guest_dns() const {
+        return guest_dns_;
+    }
 
     // ── Host resources (cached; the sliders need them every frame) ─────────
     [[nodiscard]] const procs::HostResources& host() const { return host_; }
@@ -243,9 +283,14 @@ public:
         std::vector<std::string> jump_tags;
         std::vector<int> jump_tex_ids;
         std::vector<std::string> triggers;
-        bool tex_10004 = false;
-        bool tex_10046 = false;
         bool smk_readonly = false;
+        // Smart protection verdict: active layout flat (0 rules) + smk.conf
+        // read-only + no jump-trigger templates left + local template pack
+        // quarantined. Drives the "already fixed, no action needed" UI and
+        // prevents redundant re-application.
+        bool keymap_protected = false;
+        bool smk_triggers_clean = false;
+        bool ano_tmp_clean = true;
         // codm
         std::string local_user_config; // raw JSON
         std::string host_config;      // raw JSON
@@ -258,6 +303,20 @@ public:
     void refresh_backups();
     [[nodiscard]] const std::vector<backups::BackupEntry>& backups() const { return backups_; }
     void restore_backup(std::size_t index);
+    void create_quick_backup(); // backs up Configs.db AND smk.conf on a worker
+
+    // ── First-run restore point ────────────────────────────────────────────
+    // On the first launch with GameLoop found, saves a full baseline
+    // (Configs.db + smk.conf quick backups plus a .gltbak bundle in
+    // %APPDATA%\GameLoopTuner). Safe to call repeatedly: it is a no-op once
+    // the baseline exists.
+    void ensure_first_run_baseline();
+    // Prompts with a clear list of what is and is not restored, then applies
+    // the baseline bundle on a worker.
+    void restore_baseline();
+    [[nodiscard]] static std::wstring baseline_path();
+    [[nodiscard]] bool baseline_ready() const { return baseline_ready_; }
+    [[nodiscard]] const std::string& baseline_created() const { return baseline_created_; }
 
     // ── Backup Bundle (.gltbak) ────────────────────────────────────────────
     // Captures the whole GameLoop/CODM install and writes a .gltbak file to
@@ -307,22 +366,48 @@ public:
     // thread during drain(), so it is the correct place to touch App state.
     void ask(std::string question, std::function<void(bool)> on_answer);
 
+    // Richer confirmation: title, body, and explicit lists of what will and
+    // will NOT be changed. Used by "Restore original settings".
+    struct Prompt {
+        std::string title;
+        std::string body;
+        std::vector<std::string> restores;
+        std::vector<std::string> not_covered;
+        std::string confirm_label = "Yes";
+        std::string cancel_label = "No";
+    };
+    void ask_detailed(Prompt details, std::function<void(bool)> on_answer);
+
     [[nodiscard]] bool has_pending_prompt() const { return prompt_pending_.load(); }
     [[nodiscard]] const std::string& pending_prompt() const { return prompt_; }
+    [[nodiscard]] const Prompt& pending_prompt_details() const { return prompt_details_; }
 
     // Invokes the stored callback with the user's answer. Render thread only.
     void answer_prompt(bool yes);
 
 private:
+    struct WorkerSlot {
+        std::thread thread;
+        std::shared_ptr<std::atomic<bool>> done;
+    };
+    // UI-thread-only worker pool tracking. spawn_worker wraps fn in a catch-all
+    // guard so no uncaught worker exception can call std::terminate. Finished
+    // threads are reaped on the render thread and all remaining joined on exit.
+    void spawn_worker(std::function<void()> fn);
+    void reap_workers();
+    bool on_ui_thread() const { return std::this_thread::get_id() == ui_thread_id_; }
+
+    void start_apply_flow(std::vector<fixes::Key> keys, bool include_extras, bool force_auto = false);
     void run_apply(std::vector<fixes::Key> keys, bool alloc, int cores, int mem_gb, bool clarity,
-                   int clarity_level);
+                   int clarity_level, bool dry);
+    void apply_drift_settings();
 
     // ── UI-thread state ────────────────────────────────────────────────────
     std::mutex queue_mutex_;
     std::deque<std::function<void()>> queue_;
 
+    mutable std::mutex log_mutex_;
     std::vector<LogEntry> log_entries_;
-    std::mutex log_mutex_;
     bool log_auto_scroll_ = true;
     static constexpr std::size_t kMaxLogEntries = 2000;
 
@@ -355,6 +440,18 @@ private:
     Dashboard dash_;
     NetworkInfo network_;
     std::vector<backups::BackupEntry> backups_;
+    std::vector<std::wstring> discovered_installs_;
+    std::pair<std::string, std::string> guest_dns_;
+
+    bool dash_refreshing_ = false;       // UI thread only
+    bool dash_refresh_again_ = false;    // UI thread only
+    bool backups_refreshing_ = false;    // UI thread only
+    bool shutdown_done_ = false;         // UI thread only
+    std::atomic<bool> shutting_down_{false};
+    std::atomic<bool> intro_replay_{false};
+    std::atomic<int> startup_steps_done_{0};
+    std::atomic<bool> startup_finished_{false};
+    std::thread::id ui_thread_id_;
 
     // Backup Bundle state (in-memory .gltbak being previewed).
     std::optional<bundle::Bundle> bundle_;
@@ -366,14 +463,18 @@ private:
     // prompt_mutex_ and read on the render thread.
     mutable std::mutex prompt_mutex_;
     std::string prompt_;
+    Prompt prompt_details_;
     std::function<void(bool)> prompt_action_;
+    std::deque<std::pair<Prompt, std::function<void(bool)>>> prompt_queue_;
     std::atomic<bool> prompt_pending_{false};
 
-    std::unique_ptr<drift::DriftMonitor> drift_;
+    bool baseline_ready_ = false;       // UI thread only
+    std::string baseline_created_;      // ISO timestamp from the baseline bundle
 
-    // Workers. std::jthread joins in the destructor, so a crashing apply
-    // cannot outlive the App.
-    std::vector<std::jthread> workers_;
+    std::unique_ptr<drift::DriftMonitor> drift_;
+    std::mutex drift_op_mutex_; // serialises monitor start/stop across workers
+
+    std::vector<WorkerSlot> workers_;
     Toast toast_;
 
 public:

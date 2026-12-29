@@ -11,7 +11,11 @@
 // ─────────────────────────────────────────────────────────────────────────────
 #include "harness.hpp"
 
+#include "glt/core/db.hpp"
 #include "glt/core/keymaps.hpp"
+#include "glt/core/strings.hpp"
+
+#include <windows.h>
 
 #include <cstring>
 #include <string>
@@ -276,4 +280,97 @@ GLT_TEST(TexToSwitch, subtracts_ten_thousand) {
     CHECK_EQ(tex_to_switch(10004), 4);
     CHECK_EQ(tex_to_switch(10046), 46);
     CHECK_EQ(tex_to_switch(30046), 20046);
+}
+
+// ── jump_tex_ids against fixture DBs ─────────────────────────────────────────
+// Newer builds suffix the jump-table key (version + policy + hash). Reading
+// only the exact classic key returns nothing there, the caller falls back to
+// the stale 10004/10046 ids, and live triggers for the other mode stay in
+// smk.conf. These pin the widened lookup.
+
+namespace {
+
+std::wstring jump_scratch_dir() {
+    wchar_t dir[MAX_PATH];
+    const DWORD n = ::GetTempPathW(MAX_PATH, dir);
+    return n > 0 && n < MAX_PATH ? std::wstring(dir, n) : std::wstring(L".");
+}
+
+void make_jump_db(const std::wstring& p) {
+    glt::str::remove_file(p);
+    glt::db::Connection con(p, 5000);
+    (void)con.execute("CREATE TABLE key_map_configs_cache_official "
+                      "(key TEXT PRIMARY KEY, value0 TEXT, value1 TEXT)");
+    (void)con.execute("CREATE TABLE configs (key TEXT PRIMARY KEY, value TEXT)");
+}
+
+void put_jump_row(glt::db::Connection& con, const std::string& key, const std::string& xml) {
+    (void)con.execute("INSERT OR REPLACE INTO key_map_configs_cache_official (key, value0, value1) "
+                      "VALUES (?, ?, ?)",
+                      {glt::db::Value(key), glt::db::Value(""), glt::db::Value(xml)});
+}
+
+// Mode 13 active (the newer generation): TextureIds 46 and 12 jump to mode
+// 2220; 56 lands inside the active mode; 4 (lobby mailbox) carries no ModeID
+// and is an in-mode switch on this generation, never a jump trigger.
+constexpr const char* kJumpXml13 =
+    "<Item>"
+    "<Switch Name=\"Email\" TextureId=\"4\"></Switch>"
+    "<Switch Name=\"SkillCircle\" TextureId=\"46\" ModeID=\"2220\"></Switch>"
+    "<Switch Name=\"Parachute1\" TextureId=\"12\" ModeID=\"2220\"></Switch>"
+    "<Switch Name=\"Diamond1\" TextureId=\"56\" ModeID=\"13\"></Switch>"
+    "</Item>";
+
+} // namespace
+
+GLT_TEST(JumpTexIds, suffixed_key_is_found_on_newer_builds) {
+    const std::wstring p = glt::str::path_join(
+        jump_scratch_dir(), L"glt_jump_suffixed.db");
+    make_jump_db(p);
+    {
+        glt::db::Connection con(p, 5000);
+        put_jump_row(con,
+                     "offcial_config2.com.example.shooter.2.7.0.19.12.policy1."
+                     "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+                     kJumpXml13);
+        const auto ids = jump_tex_ids(con, "com.example.shooter", "13");
+        CHECK_EQ(ids.size(), std::size_t{4});
+        if (ids.size() == 4) {
+            CHECK_EQ(ids[0], 10012);
+            CHECK_EQ(ids[1], 10046);
+            CHECK_EQ(ids[2], 30012);
+            CHECK_EQ(ids[3], 30046);
+        }
+    }
+    (void)glt::str::remove_file(p);
+}
+
+GLT_TEST(JumpTexIds, exact_key_still_works_and_rows_union) {
+    const std::wstring p = glt::str::path_join(jump_scratch_dir(), L"glt_jump_exact.db");
+    make_jump_db(p);
+    {
+        glt::db::Connection con(p, 5000);
+        put_jump_row(con, "offcial_config2.com.example.shooter", kJumpXml13);
+        put_jump_row(con, "offcial_config2.com.example.shooter.9.policy1.deadbeef",
+                     "<Item><Switch Name=\"X\" TextureId=\"46\" ModeID=\"2221\">"
+                     "</Switch></Item>");
+        const auto ids = jump_tex_ids(con, "com.example.shooter", "13");
+        // Union of both rows, deduplicated: still exactly the four above.
+        CHECK_EQ(ids.size(), std::size_t{4});
+        const auto tags = jump_tags(con, "com.example.shooter");
+        // Every ModeID-bearing tag across both rows (incl. the active-mode
+        // one at TextureId 56): 3 + 1.
+        CHECK_EQ(tags.size(), std::size_t{4});
+    }
+    (void)glt::str::remove_file(p);
+}
+
+GLT_TEST(JumpTexIds, empty_when_no_jump_row) {
+    const std::wstring p = glt::str::path_join(jump_scratch_dir(), L"glt_jump_empty.db");
+    make_jump_db(p);
+    {
+        glt::db::Connection con(p, 5000);
+        CHECK(jump_tex_ids(con, "com.example.shooter", "145").empty());
+    }
+    (void)glt::str::remove_file(p);
 }

@@ -9,6 +9,7 @@
 #include "glt/core/paths.hpp"
 #include "glt/core/strings.hpp"
 #include "glt/ui/fonts.hpp"
+#include "glt/ui/guide.hpp"
 #include "glt/ui/theme.hpp"
 #include "glt/ui/widgets.hpp"
 
@@ -46,7 +47,10 @@ KeymapSummary keymap_summary(const App::Dashboard& d) {
 
     for (const auto& s : d.solutions) {
         if (s.mode != ks.mode) continue;
-        if (ks.mode == "145" && d.mode145_solution && s.sol == *d.mode145_solution) {
+        // The pinned layout of the active mode, on every generation (145 on
+        // classic builds, 13 on current ones) — not merely the first layout
+        // the engine lists, which need not be the one in force.
+        if (d.active_solution && s.sol == *d.active_solution) {
             ks.name = s.name;
             ks.rules = std::to_string(s.rule_count);
             ks.flat = (s.rule_count == 0);
@@ -115,29 +119,13 @@ void card_gameloop(App& app, const App::Dashboard& d) {
 
     // Action buttons inside card
     if (running) {
-        ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.24f, 0.12f, 0.12f, 1.0f));
-        ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImVec4(0.38f, 0.15f, 0.15f, 1.0f));
-        ImGui::PushStyleColor(ImGuiCol_Text, col(theme::kError));
-        ImGui::PushStyleVar(ImGuiStyleVar_FrameRounding, theme::kCardRadius);
-        const std::string terminate_label =
-            std::string("\xE2\x9C\x95 ") + tr("Terminate GameLoop Process Tree");
-        if (ImGui::Button(terminate_label.c_str(), ImVec2(240.0f, 26.0f))) {
+        if (widgets::danger_button(tr("Close GameLoop"), "\uE711", 170.0f, !app.busy(), 32.0f)) {
             app.close_gameloop();
         }
-        ImGui::PopStyleVar();
-        ImGui::PopStyleColor(3);
     } else {
-        ImGui::PushStyleColor(ImGuiCol_Button, col(theme::kBgHover));
-        ImGui::PushStyleColor(ImGuiCol_ButtonHovered, col(theme::kBgActive));
-        ImGui::PushStyleColor(ImGuiCol_Text, col(theme::kOk));
-        ImGui::PushStyleVar(ImGuiStyleVar_FrameRounding, theme::kCardRadius);
-        const std::string launch_label =
-            std::string("\xE2\x96\xB6 ") + tr("Launch GameLoop");
-        if (ImGui::Button(launch_label.c_str(), ImVec2(160.0f, 26.0f))) {
+        if (widgets::secondary_button(tr("Launch GameLoop"), "\uE768", 170.0f, !app.busy(), 32.0f)) {
             app.launch_gameloop();
         }
-        ImGui::PopStyleVar();
-        ImGui::PopStyleColor(3);
     }
 
     ImGui::EndChild();
@@ -185,7 +173,7 @@ void card_allocation(const App::Dashboard& d, const App& app) {
 
     ImGui::Dummy(ImVec2(0, 4));
 
-    widgets::kv_row(tr("Measured sweet spot"),
+    widgets::kv_row(tr("Recommended"),
                     std::to_string(app.recommended_cores()) + " cores / " +
                         std::to_string(app.recommended_mem_gb()) + " GB");
 
@@ -224,8 +212,8 @@ void card_codm_settings(const App::Dashboard& d) {
     ImGui::PopStyleColor();
     ImGui::PopFont();
     widgets::help_marker(tr("Live values read from Configs.db. Clarity = render resolution "
-                         "(tier 2 recommended). Low-latency = smaller frame queue. "
-                         "Frame-gen = fake frames (keep OFF)."));
+                         "(Auto, 4K, 2K, 1080p, 900p, 720p). Low-latency = smaller frame "
+                         "queue. Frame-gen = fake frames (keep OFF)."));
 
     ImGui::Dummy(ImVec2(0, 6));
 
@@ -268,9 +256,20 @@ void card_codm_settings(const App::Dashboard& d) {
 
     char buf[64];
     if (has_clarity) {
-        std::snprintf(buf, sizeof(buf), tr("Tier %d"), clarity);
-        const ImVec4 c = (clarity == 2) ? col(theme::kOk) : col(theme::kTextPrimary);
-        widgets::kv_row(tr("Clarity"), buf, &c);
+        // GameLoop clarity values: 0 Auto, 1 4K, 2 2K, 3 1080p, 4 900p, 5 720p.
+        const char* nm = nullptr;
+        switch (clarity) {
+            case 0: nm = "Auto"; break;
+            case 1: nm = "4K"; break;
+            case 2: nm = "2K"; break;
+            case 3: nm = "1080p"; break;
+            case 4: nm = "900p"; break;
+            case 5: nm = "720p"; break;
+            default: break;
+        }
+        if (nm) std::snprintf(buf, sizeof(buf), "%s (%d)", nm, clarity);
+        else std::snprintf(buf, sizeof(buf), "%d", clarity);
+        widgets::kv_row(tr("Clarity"), buf);
     } else {
         widgets::kv_row(tr("Clarity"), tr("unset"));
     }
@@ -321,16 +320,18 @@ void card_keymap(const App::Dashboard& d) {
                          "the layout can auto-switch mid-match."));
 
     ImGui::SameLine(0, 10.0f);
-    if (ks.flat) {
-        widgets::status_pill(tr("KEYS STAY FIXED"), col(theme::kOk), col(theme::kOkBg));
+    if (d.keymap_protected) {
+        widgets::badge(tr("PROTECTED & LOCKED"), theme::kOk, theme::kOkBg, true);
+    } else if (ks.flat) {
+        widgets::badge(tr("PARTIALLY PROTECTED"), theme::kWarn, theme::kWarnBg, true);
     } else {
-        widgets::status_pill(tr("KEYS CAN CHANGE"), col(theme::kWarn), col(theme::kWarnBg));
+        widgets::badge(tr("KEYS CAN CHANGE"), theme::kWarn, theme::kWarnBg, true);
     }
 
     ImGui::Dummy(ImVec2(0, 6));
 
     widgets::kv_row(tr("Current mode"),
-                    ks.mode == "145" ? tr("145 (Multiplayer / General)") : ks.mode.c_str());
+                    ks.mode.c_str());
     widgets::kv_row(tr("Current layout"), ks.name);
 
     const ImVec4 rule_col = ks.flat ? col(theme::kOk) : col(theme::kWarn);
@@ -492,6 +493,185 @@ void card_drive(const App::Dashboard& d) {
     ImGui::PopStyleColor(2);
 }
 
+void hero_overview(App& app) {
+    const auto& d = app.dashboard();
+    const KeymapSummary ks = keymap_summary(d);
+    const bool protected_state = d.keymap_protected;
+    const bool running = !d.procs.empty();
+
+    const theme::Rgb edge = protected_state ? theme::kOk : theme::kAccent;
+    ImGui::PushStyleColor(ImGuiCol_ChildBg,
+                          ImVec4(theme::kBgCard.r + (protected_state ? 0.010f : 0.008f),
+                                 theme::kBgCard.g + (protected_state ? 0.026f : 0.010f),
+                                 theme::kBgCard.b + (protected_state ? 0.016f : 0.032f), 1.0f));
+    ImGui::PushStyleColor(ImGuiCol_Border, ImVec4(edge.r, edge.g, edge.b, 0.50f));
+    ImGui::PushStyleVar(ImGuiStyleVar_ChildRounding, 12.0f);
+    ImGui::PushStyleVar(ImGuiStyleVar_ChildBorderSize, 1.4f);
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(20.0f, 16.0f));
+
+    ImGui::BeginChild("##hero_overview", ImVec2(ImGui::GetContentRegionAvail().x, 0),
+                      ImGuiChildFlags_Borders | ImGuiChildFlags_AutoResizeY);
+
+    if (protected_state) {
+        widgets::badge(tr("ALL PROTECTED"), theme::kOk, theme::kOkBg, true);
+    } else if (d.db_path.empty()) {
+        widgets::badge(tr("SETUP NEEDED"), theme::kWarn, theme::kWarnBg, true);
+    } else {
+        widgets::badge(tr("ACTION RECOMMENDED"), theme::kWarn, theme::kWarnBg, true);
+    }
+    ImGui::SameLine(0, 10.0f);
+    ImGui::PushFont(fonts::current().title);
+    ImGui::PushStyleColor(ImGuiCol_Text, col(theme::kTextPrimary));
+    const char* headline = protected_state ? tr("Your keymap is already fixed")
+                                           : tr("Protect your keymap in one click");
+    ImGui::TextUnformatted(headline);
+    ImGui::PopStyleColor();
+    ImGui::PopFont();
+
+    std::string sub;
+    if (protected_state) {
+        sub = std::string(tr("Flat layout (0 smart rules), triggers removed, smk.conf locked read-only. Nothing to redo — you're good to play."));
+    } else if (d.db_path.empty()) {
+        sub = std::string(tr("GameLoop data was not found. If GameLoop is installed on another drive or folder, set its location in Settings."));
+    } else if (ks.flat && !d.smk_readonly) {
+        sub = std::string(tr("Layout is flat, but smk.conf is still writable — GameLoop can restore its scene triggers. Finish the lock now."));
+    } else {
+        sub = std::string(tr("Flattens smart rules, removes scene triggers and locks the template file so GameLoop stops swapping your keys."));
+    }
+    widgets::body_text(sub, ImGui::GetContentRegionAvail().x - 4.0f, col(theme::kTextMuted));
+    ImGui::Dummy(ImVec2(0, 10));
+
+    // One compact action row — only offers the fix when it is actually needed.
+    if (protected_state) {
+        if (widgets::secondary_button(tr("Protection details"), "\uE8EC", 200.0f, !app.busy(), 36.0f)) {
+            app.show_page(Page::Keymaps);
+        }
+        ImGui::SameLine(0, 8.0f);
+        if (widgets::secondary_button(tr("Settings"), "\uE713", 130.0f, !app.busy(), 36.0f)) {
+            app.show_page(Page::Settings);
+        }
+    } else if (d.db_path.empty()) {
+        if (widgets::primary_button(tr("Choose GameLoop location"), "\uE713", 240.0f, !app.busy(), 36.0f)) {
+            app.show_page(Page::Settings);
+        }
+        ImGui::SameLine(0, 8.0f);
+        if (widgets::secondary_button(tr("Refresh"), "\uE72C", 120.0f, !app.busy(), 36.0f)) {
+            app.refresh_dashboard();
+            app.refresh_host();
+        }
+    } else {
+        const char* primary = app.dry_run() ? tr("Preview Keymap Fix") : tr("Fix Keymaps Now");
+        if (widgets::primary_button(primary, "\uE8EC", 210.0f, !app.busy(), 36.0f)) {
+            app.quick_apply_fix(fixes::Key::AutoSwitch);
+        }
+        ImGui::SameLine(0, 8.0f);
+        if (widgets::secondary_button(tr("Settings"), "\uE713", 130.0f, !app.busy(), 36.0f)) {
+            app.show_page(Page::Settings);
+        }
+    }
+    ImGui::SameLine(0, 8.0f);
+    if (running) {
+        if (widgets::danger_button(tr("Close GameLoop"), "\uE711", 165.0f, !app.busy(), 36.0f)) {
+            app.close_gameloop();
+        }
+    } else {
+        if (widgets::ghost_button(tr("Launch GameLoop"), "\uE768", 165.0f, !app.busy(), 36.0f)) {
+            app.launch_gameloop();
+        }
+    }
+
+    ImGui::EndChild();
+    ImGui::PopStyleVar(3);
+    ImGui::PopStyleColor(2);
+    guide::set_anchor("overview_hero", ImGui::GetItemRectMin(), ImGui::GetItemRectMax());
+}
+
+// One clear, always-visible way back to the original settings. The button opens
+// a detailed confirmation that spells out what is and is not restored.
+void card_restore_point(App& app) {
+    theme::begin_card(nullptr);
+    ImGui::PushFont(fonts::current().body);
+    ImGui::PushStyleColor(ImGuiCol_Text, col(theme::kTextPrimary));
+    ImGui::TextUnformatted(tr("Restore point"));
+    ImGui::PopStyleColor();
+    ImGui::PopFont();
+    ImGui::SameLine(0, 10.0f);
+    if (app.baseline_ready()) {
+        widgets::badge(tr("SAVED ON FIRST RUN"), theme::kOk, theme::kOkBg, true);
+    } else {
+        widgets::badge(tr("PENDING"), theme::kWarn, theme::kWarnBg, true);
+    }
+
+    ImGui::Dummy(ImVec2(0, 4));
+    widgets::body_text(
+        app.baseline_ready()
+            ? tr("A copy of your original GameLoop settings was saved when the tuner first "
+                 "opened. If anything ever feels wrong, put them back in one click. The "
+                 "confirmation shows exactly what is restored and what is not covered.")
+            : tr("The restore point is saved automatically as soon as GameLoop's settings "
+                 "are found. You can also create one on the Backups page."),
+        ImGui::GetContentRegionAvail().x, col(theme::kTextMuted));
+    ImGui::Dummy(ImVec2(0, 10));
+
+    if (widgets::secondary_button(tr("Restore original settings"), "\uE72C", 250.0f,
+                                  !app.busy() && app.baseline_ready(), 36.0f)) {
+        app.restore_baseline();
+    }
+    ImGui::SameLine(0, 10.0f);
+    if (widgets::ghost_button(tr("Backups"), "\uE74E", 120.0f, true, 36.0f)) {
+        app.show_page(Page::Backups);
+    }
+    if (!app.baseline_created().empty()) {
+        ImGui::SameLine(0, 12.0f);
+        ImGui::PushFont(fonts::current().small_text);
+        ImGui::PushStyleColor(ImGuiCol_Text, col(theme::kTextDim));
+        const std::string when = app.baseline_created().substr(0, 16) + " UTC";
+        ImGui::TextUnformatted(when.c_str());
+        ImGui::PopStyleColor();
+        ImGui::PopFont();
+    }
+    theme::end_card();
+    guide::set_anchor("restore_point", ImGui::GetItemRectMin(), ImGui::GetItemRectMax());
+}
+
+void card_locations(App& app) {
+    const auto& d = app.dashboard();
+    const float avail_w = ImGui::GetContentRegionAvail().x;
+    ImGui::PushStyleColor(ImGuiCol_ChildBg, col(theme::kBgCard));
+    ImGui::PushStyleColor(ImGuiCol_Border, col(theme::kBorder));
+    ImGui::PushStyleVar(ImGuiStyleVar_ChildRounding, theme::kCardRadius);
+    ImGui::PushStyleVar(ImGuiStyleVar_ChildBorderSize, 1.0f);
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(16.0f, 14.0f));
+
+    ImGui::BeginChild("##card_locations", ImVec2(avail_w, 0),
+                      ImGuiChildFlags_Borders | ImGuiChildFlags_AutoResizeY);
+
+    ImGui::PushFont(fonts::current().body);
+    ImGui::TextUnformatted(tr("GameLoop Location"));
+    ImGui::PopFont();
+    ImGui::SameLine(0, 10.0f);
+    const bool custom = !app.app_settings().install_root.empty() ||
+                        !app.app_settings().configs_db.empty();
+    widgets::badge(custom ? tr("CUSTOM PATH") : tr("AUTO-DETECTED"),
+                   custom ? theme::kAccent : theme::kTextMuted,
+                   custom ? theme::kAccentDim : theme::kBorder);
+
+    ImGui::Dummy(ImVec2(0, 6));
+    widgets::kv_row(tr("Install folder"), d.install_root.empty() ? tr("Not found") : str::to_utf8(d.install_root));
+    widgets::kv_row(tr("Configs.db"), d.db_path.empty() ? tr("Not found") : str::to_utf8(d.db_path));
+    widgets::kv_row(tr("Build folder"),
+                    d.build_dir.empty() ? tr("Not found") : str::to_utf8(d.build_dir));
+    ImGui::Dummy(ImVec2(0, 6));
+
+    if (widgets::secondary_button(tr("Change location"), "\uE713", 190.0f, !app.busy(), 32.0f)) {
+        app.show_page(Page::Settings);
+    }
+
+    ImGui::EndChild();
+    ImGui::PopStyleVar(3);
+    ImGui::PopStyleColor(2);
+}
+
 // Compact status strip above the cards: the five facts a user checks first.
 void summary_pill(const char* text, theme::Rgb fg, theme::Rgb bg) {
     widgets::status_pill(text, col(fg), col(bg));
@@ -535,50 +715,36 @@ void draw_summary_strip(App& app) {
 } // namespace
 
 void draw_dashboard(App& app) {
-    theme::push_transparent();
-    ImGui::BeginChild("##dash_page", ImVec2(0, 0), ImGuiChildFlags_None,
-                      ImGuiWindowFlags_NoScrollbar);
-    ImGui::BeginChild("##dash_scroll", ImVec2(0, 0), ImGuiChildFlags_None);
-    theme::pop_transparent();
+    theme::begin_page("##dash_scroll");
 
     // ── 1. Page Header with Action Buttons ─────────────────────────────────
     const float avail_w = ImGui::GetContentRegionAvail().x;
     ImGui::BeginGroup();
     ImGui::PushFont(fonts::current().heading);
     ImGui::PushStyleColor(ImGuiCol_Text, col(theme::kTextPrimary));
-    ImGui::TextUnformatted(tr("Dashboard Overview"));
+    ImGui::TextUnformatted(tr("Overview"));
     ImGui::PopStyleColor();
     ImGui::PopFont();
 
     ImGui::PushStyleColor(ImGuiCol_Text, col(theme::kTextMuted));
-    ImGui::TextUnformatted(tr("Live GameLoop telemetry, hardware virtualization status, and keymap integrity."));
+    ImGui::TextUnformatted(tr("GameLoop status, keymap protection and system health."));
     ImGui::PopStyleColor();
     ImGui::EndGroup();
 
     // Top Right action buttons
-    const float btn_w = 140.0f;
+    const float btn_w = 132.0f;
     const float actions_w = btn_w * 2.0f + 10.0f;
     if (avail_w > 640.0f) {
         ImGui::SameLine(avail_w - actions_w);
         ImGui::BeginGroup();
-
-        ImGui::PushStyleColor(ImGuiCol_Button, col(theme::kBgHover));
-        ImGui::PushStyleColor(ImGuiCol_ButtonHovered, col(theme::kBgActive));
-        ImGui::PushStyleColor(ImGuiCol_Text, col(theme::kTextPrimary));
-        ImGui::PushStyleVar(ImGuiStyleVar_FrameRounding, theme::kCardRadius);
-
-        const std::string rediag_label = std::string("\xE2\x86\xBB ") + tr("Re-diagnose");
-        if (ImGui::Button(rediag_label.c_str(), ImVec2(btn_w, 30.0f))) {
+        if (widgets::secondary_button(tr("Re-diagnose"), "\uE72C", btn_w, !app.busy(), 34.0f)) {
             app.refresh_dashboard();
             app.refresh_host();
         }
-
         ImGui::SameLine(0, 10.0f);
-
-        const std::string copylog_label = std::string("\uE8C8 ") + tr("Copy Log");
-        if (ImGui::Button(copylog_label.c_str(), ImVec2(btn_w, 30.0f))) {
+        if (widgets::secondary_button(tr("Copy Log"), "\uE8C8", btn_w, !app.busy(), 34.0f)) {
             std::string blob;
-            for (const auto& e : app.log_entries()) {
+            for (const auto& e : app.log_snapshot()) {
                 blob += e.timestamp + "  " + e.text + "\n";
             }
             const std::wstring wide = str::to_wide(blob);
@@ -596,11 +762,9 @@ void draw_dashboard(App& app) {
                 }
                 ::CloseClipboard();
                 app.log("Activity log copied to clipboard.", log::Level::Success);
+                app.toast(tr("Log copied to clipboard."), log::Level::Success);
             }
         }
-
-        ImGui::PopStyleVar();
-        ImGui::PopStyleColor(3);
         ImGui::EndGroup();
     }
 
@@ -614,12 +778,23 @@ void draw_dashboard(App& app) {
 
     char info_msg[256];
     std::snprintf(info_msg, sizeof(info_msg),
-                  tr("Hardware Adaptability: Host has %d Cores & %d GB RAM. Active VM allocation: %s, %s."),
+                  tr("Host has %d cores and %d GB RAM. Active VM allocation: %s, %s."),
                   host.cores, host.mem_gb, cur_m_str.c_str(), cur_c_str.c_str());
 
-    widgets::infobar("\uE946", tr("System Telemetry:"), info_msg);
-
+    widgets::infobar("\uE946", tr("Hardware:"), info_msg);
     ImGui::Dummy(ImVec2(0, 8));
+
+    hero_overview(app);
+    ImGui::Dummy(ImVec2(0, 8));
+    card_restore_point(app);
+    ImGui::Dummy(ImVec2(0, 8));
+
+    if (app.dry_run()) {
+        widgets::infobar("\uE7EF", tr("Dry-run preview is ON"),
+                         tr("Apply actions only simulate changes in the log. Nothing is written or closed. Turn it off in Settings -> Safety & Automation."),
+                         [] { static const ImVec4 c = theme::vec(theme::kWarn); return &c; }());
+        ImGui::Dummy(ImVec2(0, 8));
+    }
 
     // ── Wi-Fi stability banner ─────────────────────────────────────────────
     if (glt::core::netinfo::is_wifi()) {
@@ -648,10 +823,10 @@ void draw_dashboard(App& app) {
 
     // ── 3. Summary strip + status cards ───────────────────────────────────
     draw_summary_strip(app);
-    ImGui::Dummy(ImVec2(0, 10));
+    ImGui::Dummy(ImVec2(0, 6));
 
     // Two columns when the window is wide enough; a single stack otherwise.
-    const bool wide = ImGui::GetContentRegionAvail().x >= 900.0f;
+    const bool wide = ImGui::GetContentRegionAvail().x >= 760.0f;
 
     if (!wide) {
         card_gameloop(app, app.dashboard());
@@ -667,6 +842,8 @@ void draw_dashboard(App& app) {
         card_service(app.dashboard());
         ImGui::Dummy(ImVec2(0, 8));
         card_preflight(app.dashboard());
+        ImGui::Dummy(ImVec2(0, 8));
+        card_locations(app);
         ImGui::Dummy(ImVec2(0, 8));
     } else {
         ImGui::PushStyleVar(ImGuiStyleVar_CellPadding, ImVec2(8, 8));
@@ -684,14 +861,13 @@ void draw_dashboard(App& app) {
                 [&] { card_codm_settings(app.dashboard()); });
             row([&] { card_drive(app.dashboard()); },
                 [&] { card_service(app.dashboard()); });
-            row([&] { card_preflight(app.dashboard()); }, [] {});
+            row([&] { card_preflight(app.dashboard()); }, [&] { card_locations(app); });
             ImGui::EndTable();
         }
         ImGui::PopStyleVar();
     }
 
-    ImGui::EndChild();
-    ImGui::EndChild();
+    theme::end_page();
 }
 
 } // namespace glt::ui

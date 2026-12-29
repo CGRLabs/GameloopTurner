@@ -158,8 +158,12 @@ Report run() {
     if (root.empty()) {
         accumulate(rep, make("GameLoop install found", Status::Fail,
                              "install root not found on any fixed drive or in the registry"));
+    } else if (!str::dir_exists(root) || !paths::looks_like_install_root(root)) {
+        accumulate(rep, make("GameLoop install found", Status::Fail,
+                             "configured install root is not a GameLoop folder: " +
+                                 str::to_utf8(root)));
     } else {
-        accumulate(rep, make("GameLoop install found", Status::Ok));
+        accumulate(rep, make("GameLoop install found", Status::Ok, str::to_utf8(root)));
     }
 
     const std::wstring dbp = paths::appdata_db();
@@ -264,7 +268,10 @@ std::vector<Check> run_version_checks() {
 }
 
 const std::vector<std::string>& validated_gameloop_versions() {
-    static const std::vector<std::string> kVersions = {"7.0.167.0", "7.0.176.0"};
+    // 7.0.224.0 added after the suffixed-jump-key widening: the full fix was
+    // applied and re-verified (still locked) after a relaunch on that build.
+    static const std::vector<std::string> kVersions = {
+        "7.0.167.0", "7.0.176.0", "7.0.224.0"};
     return kVersions;
 }
 

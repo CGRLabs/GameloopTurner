@@ -1,7 +1,9 @@
 #include "glt/core/backups.hpp"
 
+#include "glt/core/db.hpp"
 #include "glt/core/log.hpp"
 #include "glt/core/paths.hpp"
+#include "glt/core/procs.hpp"
 #include "glt/core/strings.hpp"
 
 #include <algorithm>
@@ -44,10 +46,32 @@ std::vector<BackupEntry> list_backups(const std::wstring& db_path) {
     // them in the database directory, where they are never written — so the
     // Backups page showed db backups only and the smk restore path was
     // unreachable from the UI. Both directories are scanned here.
-    const std::wstring smk_dir = str::path_parent(paths::smk_conf());
-    if (!smk_dir.empty() && str::iequals(smk_dir, db_dir)) {
+    // Collect into a de-duplicating set of paths so custom overrides that put
+    // smk.conf in the same directory as Configs.db never yield duplicates.
+    const std::wstring smk_path = paths::smk_conf();
+    std::wstring smk_dir = !smk_path.empty() ? str::path_parent(smk_path) : std::wstring{};
+    if (smk_dir.empty()) {
+        const std::wstring udir = paths::user_data_dir();
+        if (!udir.empty()) {
+            std::wstring rel = L"config\\";
+            rel += str::to_wide(paths::kPkg);
+            smk_dir = str::path_join(udir, rel);
+        }
+    }
+    if (!smk_dir.empty() && !str::iequals(smk_dir, db_dir)) {
         auto smk_entries = collect(smk_dir, L"smk.conf.bak-*", "smk");
         out.insert(out.end(), smk_entries.begin(), smk_entries.end());
+    }
+    // Always also check the db folder for smk backups placed there by other tools
+    // or by a custom override, de-duplicating full paths afterwards.
+    if (!db_dir.empty() && !str::iequals(smk_dir, db_dir)) {
+        auto extra = collect(db_dir, L"smk.conf.bak-*", "smk");
+        for (auto& e : extra) {
+            const bool dup = std::any_of(out.begin(), out.end(), [&](const BackupEntry& x) {
+                return str::iequals(x.path, e.path);
+            });
+            if (!dup) out.push_back(std::move(e));
+        }
     }
 
     // The timestamp suffix sorts chronologically within a kind, so the plain
@@ -69,10 +93,26 @@ std::vector<std::string> restore_db(const std::wstring& db_path, const std::wstr
         notes.push_back("restore failed: Configs.db path unknown");
         return notes;
     }
+    if (!procs::running().empty()) {
+        notes.push_back("restore failed: GameLoop is still running (database would be torn)");
+        return notes;
+    }
+
+    // Safety snapshot of the live DB before overwriting it, via SQLite's online
+    // backup API so a user can undo an accidental restore itself.
+    try {
+        const std::wstring safety = db::backup(db_path);
+        if (!safety.empty()) {
+            notes.push_back("pre-restore safety snapshot: " + str::to_utf8(safety));
+        }
+    } catch (...) {
+        notes.push_back("restore failed: could not take pre-restore safety backup");
+        return notes;
+    }
 
     // The destination may be carrying a ReadOnly attribute from a previous
     // restore; clear it so the copy can land.
-    str::set_readonly(db_path, false);
+    (void)str::set_readonly(db_path, false);
 
     if (!str::copy_file(bak_path, db_path)) {
         notes.push_back("restore failed: could not copy " + str::to_utf8(bak_path));
@@ -106,10 +146,14 @@ std::vector<std::string> restore_smk(const std::wstring& smk_path, const std::ws
         notes.push_back("restore failed: smk.conf path unknown");
         return notes;
     }
+    if (!procs::running().empty()) {
+        notes.push_back("restore failed: GameLoop is still running (would overwrite or lock restore)");
+        return notes;
+    }
 
     // smk.conf is deliberately locked read-only by the quarantine fix. It MUST
     // be unlocked before the restore, or this silently does nothing.
-    str::set_readonly(smk_path, false);
+    (void)str::set_readonly(smk_path, false);
 
     if (!str::copy_file(bak_path, smk_path)) {
         notes.push_back("restore failed: could not copy " + str::to_utf8(bak_path));

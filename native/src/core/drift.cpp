@@ -12,18 +12,30 @@
 
 #include <algorithm>
 #include <chrono>
+#include <condition_variable>
 #include <type_traits>
 
 namespace glt::drift {
 namespace {
 
-// The four Tex ids the blind fix removes from smk.conf.
-// 10004 = lobby mailbox  -> SetUp1/TextureId=4    -> DMZ (mode 531686)
-// 10046 = skill-select   -> SkillCircle/TextureId=46 -> BR (mode 146)
-// Each has a 30xxx twin (30000 + TextureId) that the engine matches as a
-// SECOND binding for the same switch. Verified: blinding 10046 alone did NOT
-// stop BR — the live 30046 kept firing. Both series must go.
-constexpr int kBlindTexIds[] = {10004, 10046, 30004, 30046};
+// Tex ids of jump triggers for non-active modes, derived from the engine's
+// own jump table (offcial_config2.<pkg>...). Classic: 10004 (lobby mailbox,
+// TextureId=4 -> DMZ 531686), 10046 (skill circle, TextureId=46 -> BR 146)
+// + their 30xxx twins. Newer builds: whatever TextureId the suffix carries
+// under ModeID != active mode (e.g. TextureId=12 parachute -> 10012 on mode
+// 13/2220 builds). Both series must be blind; blinding 10046 alone did NOT
+// stop BR on classic builds — the live 30046 kept firing.
+} // namespace
+
+std::vector<int> blind_tex_ids(const db::Connection& con, std::string_view pkg,
+                               std::string_view active_mode) {
+    const auto ids = keymaps::jump_tex_ids(con, pkg, active_mode);
+    if (!ids.empty()) return ids;
+    // Pre-ModeID builds: the historically known trigger ids.
+    return {10004, 10046, 30004, 30046};
+}
+
+namespace {
 
 bool contains(const std::vector<int>& hay, int needle) {
     for (int v : hay) {
@@ -117,12 +129,15 @@ Snapshot DriftMonitor::snapshot() const {
 
     // ── Database ──────────────────────────────────────────────────────────
     const std::wstring dbp = paths::appdata_db();
+    // Declared outside the if-block so the smk.conf check below can reuse the
+    // open connection to derive jump-trigger Tex ids.
+    std::optional<db::Connection> con;
     if (!dbp.empty()) {
         try {
-            db::Connection con(dbp, 5000);
+            con.emplace(dbp, 5000);
 
             // ── Keymap state ───────────────────────────────────────────────
-            const auto dr = keymaps::drift_report(con, paths::kPkg);
+            const auto dr = keymaps::drift_report(*con, paths::kPkg);
             if (dr.lastmodeid) snap.set("lastmodeid", *dr.lastmodeid);
 
             // Flatness invariants. Note this checks the USER blobs
@@ -130,19 +145,24 @@ Snapshot DriftMonitor::snapshot() const {
             // and cannot drift, and the user blobs are what the engine
             // actually renders from after our writes.
             bool flat_active = true, saw_active = false;
+            bool legacy146 = false, legacy531686 = false;
             bool flat_146 = true, flat_531686 = true;
             try {
+                legacy146 = keymaps::read_official_blob(*con, paths::kPkg, "146", "146").has_value();
+                legacy531686 =
+                    keymaps::read_official_blob(*con, paths::kPkg, "531686", "1063553").has_value();
                 const std::string active_mode =
-                    keymaps::read_lastmodeid(con, paths::kPkg).value_or(std::string("145"));
-                for (const auto& s : keymaps::solutions(con, paths::kPkg)) {
+                    keymaps::read_lastmodeid(*con, paths::kPkg).value_or(std::string("145"));
+                for (const auto& s : keymaps::solutions(*con, paths::kPkg)) {
                     if (s.mode == active_mode) {
                         saw_active = true;
                         if (s.rule_count != 0) flat_active = false;
                     }
-                    if (s.mode == "146" && s.sol == "146" && s.rule_count != 0) {
+                    if (legacy146 && s.mode == "146" && s.sol == "146" && s.rule_count != 0) {
                         flat_146 = false;
                     }
-                    if (s.mode == "531686" && s.sol == "1063553" && s.rule_count != 0) {
+                    if (legacy531686 && s.mode == "531686" && s.sol == "1063553" &&
+                        s.rule_count != 0) {
                         flat_531686 = false;
                     }
                 }
@@ -150,16 +170,16 @@ Snapshot DriftMonitor::snapshot() const {
                 // A failed blob read means we cannot prove flatness. Leaving
                 // the keys absent avoids a false "drifted" alert.
             }
-            if (saw_active || flat_146 || flat_531686) {
-                snap.set("flat_active_all", saw_active && flat_active);
-            }
-            snap.set("flat_146", flat_146);
-            snap.set("flat_531686", flat_531686);
+            if (saw_active) snap.set("flat_active_all", flat_active);
+            // Only track legacy destination layouts on builds that ship them;
+            // otherwise a constant true key would dilute the baseline.
+            if (legacy146) snap.set("flat_146", flat_146);
+            if (legacy531686) snap.set("flat_531686", flat_531686);
 
             // ── Perf flags ─────────────────────────────────────────────────
             try {
-                const std::string uc = perf::local_user_config_raw(con, paths::kPkg);
-                if (const auto c = perf::current_clarity(con, paths::kPkg); c >= 0) {
+                const std::string uc = perf::local_user_config_raw(*con, paths::kPkg);
+                if (const auto c = perf::current_clarity(*con, paths::kPkg); c >= 0) {
                     snap.set("clarity", static_cast<std::int64_t>(c));
                 }
                 auto flags = nlohmann::json::parse(uc);
@@ -191,8 +211,16 @@ Snapshot DriftMonitor::snapshot() const {
         std::string text;
         if (str::read_file(smk, text)) {
             const auto ids = keymaps::tex_ids_in_text(text);
+            std::vector<int> blind_ids;
+            if (con) {
+                blind_ids = blind_tex_ids(*con, paths::kPkg,
+                                          keymaps::read_lastmodeid(
+                                              *con, paths::kPkg)
+                                              .value_or(std::string("145")));
+            }
+            if (blind_ids.empty()) blind_ids = {10004, 10046, 30004, 30046};
             bool clean = true;
-            for (int id : kBlindTexIds) {
+            for (int id : blind_ids) {
                 if (contains(ids, id)) {
                     clean = false;
                     break;
@@ -256,7 +284,8 @@ void DriftMonitor::start(int interval_s) {
     // std::jthread's destructor joins, so stop() is just a token request and a
     // flag clear; the wake-up below makes the join fast instead of blocking
     // for a whole interval.
-    thread_ = std::jthread([this, interval_s](std::stop_token st) { loop(st); });
+    interval_s_.store(interval_s < 5 ? 5 : interval_s);
+    thread_ = std::jthread([this](std::stop_token st) { loop(st); });
     log::info("drift monitor started (interval=" + std::to_string(interval_s) + "s)");
 }
 
@@ -264,26 +293,29 @@ void DriftMonitor::stop() {
     if (!running_.exchange(false)) return;
     if (thread_.joinable()) {
         thread_.request_stop();
+        // Wake the condition variable if it is waiting on stop_token state.
         thread_.join();
     }
     log::info("drift monitor stopped");
 }
 
+void DriftMonitor::set_interval_s(int interval_s) {
+    if (interval_s < 5) interval_s = 5;
+    if (interval_s > 3600) interval_s = 3600;
+    interval_s_.store(interval_s);
+}
+
 void DriftMonitor::loop(std::stop_token st) {
-    const auto interval = std::chrono::seconds(kDefaultIntervalS);
+    std::mutex wake_mutex;
+    std::condition_variable_any wake_cv;
 
     while (!st.stop_requested() && running_.load()) {
-        // Interruptible sleep: std::jthread has no condition variable, so poll
-        // in 250 ms slices. That bounds shutdown latency without keeping a
-        // thread permanently alive.
-        auto remaining = interval;
-        while (remaining.count() > 0 && !st.stop_requested()) {
-            const auto slice = (std::min)(std::chrono::duration_cast<
-                                              std::chrono::seconds>(remaining),
-                                          std::chrono::seconds(1));
-            std::this_thread::sleep_for(slice);
-            remaining -= slice;
-        }
+        const int interval = (std::max)(5, interval_s_.load());
+        // Interruptible sleep: stop() / set_interval_s() can wake immediately
+        // instead of blocking shutdown for a full interval.
+        std::unique_lock<std::mutex> lk(wake_mutex);
+        wake_cv.wait_for(lk, st, std::chrono::seconds(interval), [&] { return st.stop_requested(); });
+        lk.unlock();
         if (st.stop_requested()) break;
 
         try {

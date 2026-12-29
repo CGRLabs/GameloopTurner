@@ -114,10 +114,10 @@ const std::vector<std::pair<std::string, std::string>>& explain_table() {
          "Fake interpolated frames inflate the FPS number but add input lag + "
          "artifacts. Real 120 beats fake 240. Keep OFF."},
         {std::string(kClarity),
-         "Render-resolution tier (no official docs - best guess). NOTE "
-         "(tested): tier 1 was LAGGIER than 3 on this engine - low tiers can "
-         "shift work to CPU. Tier 2 is the current sweet spot: clearer texture "
-         "+ more FPS."},
+         "Render-resolution tier: 0 Auto, 1 4K, 2 2K, 3 1080p, 4 900p, 5 720p. "
+         "Higher tiers look sharper and cost more GPU; lower tiers render fewer "
+         "pixels. Tested on this engine: 4K (1) was slower than 1080p (3); 2K (2) "
+         "gave the best balance."},
         {std::string(kFrameRate),
          "Real frame cap. 120 is the competitive pick; 240 allowed but rarely "
          "real."},

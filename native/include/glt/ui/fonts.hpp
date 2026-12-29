@@ -123,7 +123,8 @@ struct Fonts {
     ImFont* nav_active = nullptr; // Segoe UI Semibold 15
     ImFont* heading = nullptr;    // Segoe UI Semibold 15
     ImFont* title = nullptr;      // Segoe UI Semibold 22
-    ImFont* app_title = nullptr;  // Segoe UI Semibold 24
+    ImFont* app_title = nullptr;  // Segoe UI Semibold 28
+    ImFont* hero = nullptr;       // Segoe UI Semibold 38 (startup intro)
     ImFont* mono = nullptr;       // Consolas 13
     ImFont* mono_small = nullptr; // Consolas 12
 

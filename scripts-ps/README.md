@@ -12,7 +12,8 @@ Every change is **backup-first + verified + revertible**.
 | `Restore-GameLoopSettings.ps1` | Restores a `.reg` (backs up current first, so restore is itself reversible) | Yes, via `reg.exe import` |
 | `Get-EmulatorDiagnosis.ps1` | Read-only limiter report: VBS/HVCI state, WHPX vs VT-x, host-vs-guest resource balance, memory pressure, USB suspend, oversampling | **No writes at all** |
 | `Measure-CodmLoad.ps1` | One CSV row per run: host CPU per process, GPU, memory, guest RAM, CODM RSS/CPU, render buffer, vsync | **No writes at all** |
-| `Force-KeymapLock.ps1` | Disables keymap auto-switching: flattens layouts, installs official-row guard triggers, blinds `smk.conf` jump templates and locks it read-only. `-Verify` reports the lock state (no elevation needed); `-Revert` undoes. | `Configs.db` + `smk.conf`, backed up first |
+| `Fix-KeyboardAutoSwitch.ps1` (+ `.bat` wrapper) | Portable equivalent of the tuner's recommended chain: flatten + pin the discovered active mode, derive jump Tex ids from the engine's jump table (incl. suffixed keys on newer builds), blind DB + `smk.conf`, quarantine `ano_tmp`, lock read-only — backup-first, one transaction, verified re-read. `-DryRun` / `-Verify` (exit 0 = solved) / `-Revert` supported. Full manual: `../docs/keyboard-autoswitch-fix.md`. | `Configs.db` + `smk.conf`, backed up first |
+| `Force-KeymapLock.ps1` | Earlier prototype of the same fix, additionally flattening official blobs and installing official-row guard triggers. Kept for reference; prefer `Fix-KeyboardAutoSwitch.ps1`. `-Verify` reports the lock state (no elevation needed); `-Revert` undoes. | `Configs.db` + `smk.conf`, backed up first |
 | `backups/` | Timestamped `.reg` + `.txt` pairs | — |
 | `measurements/` | `codm-load.csv`, one row per run | — |
 

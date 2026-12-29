@@ -88,6 +88,31 @@ An app update can ship a new `smk.conf` (writable, templates back). Re-run the
 `fullchain` fix after any update; the tuner re-blinds and re-locks, and
 `quarantine` is idempotent.
 
+## Addendum — newer builds (mode-13 generation) and the portable script
+
+The chain above was proven on classic builds (145/146/531686). Newer builds
+(observed live 2026-12-29, installer 7.0.19.12 / app 7.0.224.0) differ in
+discovery, not in mechanism:
+
+- Active mode is **13**; jump targets are **2220 / 2221** (2221 named DMZ in
+  the jump table). Nothing may hardcode 145.
+- The jump-table key is **suffixed** —
+  `offcial_config2.<pkg>.2.7.0.19.12.policy1.<hash>` — so derivation must
+  union every `offcial_config2.<pkg>%` row. Reading only the bare key misses
+  this build's triggers (10012/10020/10022/10046 + twins) and falls back to
+  stale ids. Conversely Tex 10004 exists but is an in-mode switch here, not
+  a jump.
+- The installer may use the bare layout `C:\Program Files\GameLoop`
+  (no `Tencent\` folder).
+- User layouts on this generation were already 0-rule, so the load-bearing
+  steps were pin + blind + lock + quarantine; after a relaunch the engine
+  refilled only the dormant DB mirror, exactly as the classic model predicts.
+
+[`scripts-ps/Fix-KeyboardAutoSwitch.ps1`](../scripts-ps/Fix-KeyboardAutoSwitch.ps1)
+applies this same chain portably (discovery + preflight + backup +
+transaction + verify), and [`keyboard-autoswitch-fix.md`](keyboard-autoswitch-fix.md)
+is its full manual, including the case study.
+
 ## Related files
 
 | File | Role |

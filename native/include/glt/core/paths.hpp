@@ -15,6 +15,7 @@
 
 #include <string>
 #include <string_view>
+#include <vector>
 
 namespace glt::paths {
 
@@ -42,7 +43,34 @@ inline constexpr std::string_view kPkg = "com.activision.callofduty.shooter";
 [[nodiscard]] std::wstring temp_dir();
 
 // Root of the GameLoop installation, or "" when not found.
+// Honours a manual override from settings (install_root) first.
 [[nodiscard]] std::wstring install_root();
+
+// True when `root` looks like a real GameLoop install (has Application\ or a
+// launcher executable), rather than merely being an empty folder named GameLoop.
+[[nodiscard]] bool looks_like_install_root(std::wstring_view root);
+
+// Turns a user-picked folder (or path to GameLoop.exe / Application / a version
+// folder) into the actual install root. Returns "" for an unusable path.
+[[nodiscard]] std::wstring normalize_install_root(std::wstring_view picked);
+
+// Every distinct GameLoop install found on this machine (override first when
+// set), from the service image path, registry, ProgramFiles and fixed drives.
+[[nodiscard]] std::vector<std::wstring> discover_install_roots();
+
+// Drops cached path resolutions (call after changing settings overrides).
+void invalidate_cache();
+
+// %APPDATA%\Tencent\GameLoop (the folder holding db\ and config\<pkg>\), or ""
+// when unknown. Derived from Configs.db when a custom DB path is in use.
+[[nodiscard]] std::wstring user_data_dir();
+
+// Shared VM data folder (contains app\config\com.tencent.androws.conf).
+// Resolved from HKLM GameLoopData, sibling of install root, or install root.
+[[nodiscard]] std::wstring game_data_dir();
+
+// Full path to GameLoopData\app\config\com.tencent.androws.conf, or "".
+[[nodiscard]] std::wstring androws_conf();
 
 // Newest <root>\Application\<ver> directory, or "" when absent.
 //
@@ -57,6 +85,14 @@ inline constexpr std::string_view kPkg = "com.activision.callofduty.shooter";
 
 // Primary launcher executable for starting GameLoop (GameLoopLauncher.exe / GameLoop.exe / AppMarket.exe)
 [[nodiscard]] std::wstring launcher_exe(std::wstring_view root = {});
+
+// Command-line arguments the chosen launcher needs, or "" when it needs none.
+// Newer builds ship a root GameLoopLauncher.exe stub that does nothing when
+// started bare — the shortcuts invoke it as
+//   GameLoopLauncher.exe --from "4" --launch-proc-name "GameLoop.exe"
+// so the stub dispatches to the version-dir GameLoop.exe. Verified live on
+// 7.0.224.0: bare launch spawns nothing, the shortcut form launches fully.
+[[nodiscard]] std::wstring launcher_args(std::wstring_view root = {});
 
 // adb.exe inside the current build directory — the guest-side verification tool.
 [[nodiscard]] std::wstring adb_exe(std::wstring_view root = {});

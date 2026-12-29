@@ -254,6 +254,10 @@ struct TexMatch {
 struct DriftReport {
     std::optional<std::string> lastmodeid;
     std::optional<std::string> recentlyused; // raw JSON text
+    // The pinned solution of whatever mode lastmodeid names (13 on newer
+    // builds, 145 on classic ones). mode145_* below is the classic-build
+    // diagnostic kept for the report.
+    std::optional<std::string> active_solution;
     std::optional<std::string> mode145_solution;
     std::optional<std::string> mode145_name;
 };

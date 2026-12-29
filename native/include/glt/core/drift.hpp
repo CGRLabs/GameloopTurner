@@ -27,6 +27,8 @@
 // ─────────────────────────────────────────────────────────────────────────────
 #pragma once
 
+#include "glt/core/db.hpp"
+
 #include <atomic>
 #include <functional>
 #include <mutex>
@@ -89,6 +91,13 @@ struct DriftItem {
 // The callback runs ON THE MONITOR THREAD — it must marshal to the UI queue
 // itself. ImGui is not thread-safe and touching it from here would corrupt
 // the context.
+// Tex ids the blind fix removes from smk.conf on this build: derived from the
+// engine's own jump table for non-active modes; the classic hardcoded list
+// when a build carries no ModeID rows at all.
+[[nodiscard]] std::vector<int> blind_tex_ids(const db::Connection& con,
+                                             std::string_view pkg,
+                                             std::string_view active_mode);
+
 class DriftMonitor {
 public:
     using Callback = std::function<void(const std::vector<DriftItem>&)>;
@@ -114,6 +123,7 @@ public:
     // Starts/stops the polling thread. start() is a no-op if already running.
     void start(int interval_s = 30);
     void stop();
+    void set_interval_s(int interval_s);
 
     [[nodiscard]] bool running() const { return running_.load(); }
 
@@ -134,6 +144,7 @@ private:
 
     std::jthread thread_;
     std::atomic<bool> running_{false};
+    std::atomic<int> interval_s_{30};
 
     mutable std::mutex pending_mutex_;
     std::vector<std::vector<DriftItem>> pending_;

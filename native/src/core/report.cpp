@@ -228,10 +228,17 @@ std::string build() {
             {
                 if (auto smk = keymaps::read_smk(con, paths::kPkg)) {
                         const auto ids = keymaps::tex_ids_in_text(*smk);
+                        // Which ids we'd blind on this build: the engine's own
+                        // jump triggers for non-active modes. The DB mirror is
+                        // dormant, so this is hygiene only.
+                        std::vector<int> blind_ids =
+                            keymaps::jump_tex_ids(con, paths::kPkg,
+                                                  *dr.lastmodeid);
+                        if (blind_ids.empty()) blind_ids = {10004, 10046, 30004, 30046};
                         std::string blind = "none present";
-                        for (const int id : {10004, 10046, 30004, 30046}) {
+                        for (const int id : blind_ids) {
                             if (std::find(ids.begin(), ids.end(), id) != ids.end()) {
-                                blind = std::to_string(id) + ",";
+                                blind += std::to_string(id) + ",";
                             }
                         }
                         line(os, "smk_db_templates=" + std::to_string(ids.size()) +
@@ -260,7 +267,19 @@ std::string build() {
             if (str::read_file(smk, text)) {
                 const auto ids = keymaps::tex_ids_in_text(text);
                 line(os, "tex_templates=" + std::to_string(ids.size()));
-                for (const int id : {10004, 10046, 30004, 30046}) {
+                // Dynamic trigger list from the engine's own jump table for
+                // non-active modes; the classic hardcoded list if a build has
+                // no ModeID rows at all. Re-open a connection here since this
+                // block sits outside the [db] try above.
+                std::vector<int> blind_ids = {10004, 10046, 30004, 30046};
+                try {
+                    db::Connection con2(dbp, 5000);
+                    blind_ids = keymaps::jump_tex_ids(con2, paths::kPkg, std::string(""));
+                    if (blind_ids.empty()) blind_ids = {10004, 10046, 30004, 30046};
+                } catch (...) {
+                    // Fall back to the classic list quietly.
+                }
+                for (const int id : blind_ids) {
                     const bool present =
                         std::find(ids.begin(), ids.end(), id) != ids.end();
                     line(os, "  Tex " + std::to_string(id) +

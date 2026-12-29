@@ -1,12 +1,5 @@
 // ─────────────────────────────────────────────────────────────────────────────
-// glt/ui/page_performance.cpp — Windows 11 Native Performance & Resource Allocation
-//
-// Modern Windows 11 desktop layout:
-//   * Page Header with immediate action buttons (Close GameLoop, Apply)
-//   * Dynamic InfoBar with host hardware detection & live VM sync
-//   * Windows 11 Setting Cards with toggle switches & slider value badges
-//   * Hardware-adaptive presets (Balanced, High Perf, Host Max)
-//   * Empirical telemetry explanation
+// glt/ui/page_performance.cpp — Performance & VM resources (v3 style).
 // ─────────────────────────────────────────────────────────────────────────────
 #include "glt/ui/pages.hpp"
 
@@ -15,13 +8,13 @@
 #include "glt/core/registry.hpp"
 #include "glt/core/strings.hpp"
 #include "glt/ui/fonts.hpp"
+#include "glt/ui/guide.hpp"
 #include "glt/ui/theme.hpp"
 #include "glt/ui/widgets.hpp"
 
 #include <nlohmann/json.hpp>
 
 #include <algorithm>
-#include <array>
 #include <cstdio>
 #include <string>
 
@@ -36,142 +29,71 @@ int g_cores = 0;
 int g_mem = 0;
 bool g_initialised = false;
 
-struct ClarityOption {
-    int level;
-    const char* label;
-    const char* note;
-};
-
-constexpr ClarityOption kClarity[] = {
-    {1, "1  Low", "Measurably LAGGIER than High on this engine - low tiers shift work to the CPU."},
-    {2, "2  Clearer + FPS  \xE2\x98\x85", "The sweet spot. Clearer texture AND higher FPS. Recommended default."},
-    {3, "3  High", "Raw resolution. Highest GPU cost, slower than tier 2 on this engine."},
-};
-
-bool clarity_selector(int* level) {
-    bool changed = false;
-
-    const float gap = 4.0f;
-    const float avail = ImGui::GetContentRegionAvail().x;
-    const float w = (avail - gap * 2.0f) / 3.0f;
-    const float h = 32.0f;
-
-    const ImVec2 pos0 = ImGui::GetCursorScreenPos();
-
-    for (std::size_t i = 0; i < std::size(kClarity); ++i) {
-        const bool selected = *level == kClarity[i].level;
-
-        ImGui::PushID(static_cast<int>(kClarity[i].level));
-        const ImVec2 pos(pos0.x + static_cast<float>(i) * (w + gap), pos0.y);
-
-        ImGui::SetCursorScreenPos(pos);
-        ImGui::InvisibleButton("##seg", ImVec2(w, h));
-
-        const bool hovered = ImGui::IsItemHovered();
-        const bool clicked = ImGui::IsItemClicked(ImGuiMouseButton_Left);
-
-        if (clicked && !selected) {
-            *level = kClarity[i].level;
-            changed = true;
-        }
-
-        const ImVec4 fill = selected ? col(theme::kAccent)
-                                     : (hovered ? col(theme::kBgActive) : col(theme::kInput));
-        const ImVec4 text = selected ? col(theme::kOnAccent) : col(theme::kTextMuted);
-
-        ImDrawList* dl = ImGui::GetWindowDrawList();
-        dl->AddRectFilled(pos, ImVec2(pos.x + w, pos.y + h), theme::u32(fill), theme::kCardRadius);
-
-        const char* label = tr(kClarity[i].label);
-        const ImVec2 ts = ImGui::CalcTextSize(label);
-        ImGui::SetCursorScreenPos(
-            ImVec2(pos.x + (w - ts.x) * 0.5f, pos.y + (h - ImGui::GetTextLineHeight()) * 0.5f));
-        ImGui::PushFont(fonts::current().small_text);
-        ImGui::PushStyleColor(ImGuiCol_Text, text);
-        ImGui::TextUnformatted(label);
-        ImGui::PopStyleColor();
-        ImGui::PopFont();
-
-        ImGui::PopID();
-    }
-
-    ImGui::SetCursorScreenPos(ImVec2(pos0.x, pos0.y + h));
-    return changed;
+void icon_tile(const char* glyph) {
+    const ImVec2 p = ImGui::GetCursorScreenPos();
+    ImDrawList* dl = ImGui::GetWindowDrawList();
+    dl->AddRectFilled(p, ImVec2(p.x + 30.0f, p.y + 30.0f),
+                      theme::u32(ImVec4(theme::kAccent.r, theme::kAccent.g, theme::kAccent.b, 0.16f)), 8.0f);
+    dl->AddRect(p, ImVec2(p.x + 30.0f, p.y + 30.0f),
+                theme::u32(ImVec4(theme::kAccent.r, theme::kAccent.g, theme::kAccent.b, 0.35f)), 8.0f, 0, 1.0f);
+    ImFont* f = fonts::current().heading;
+    const ImVec2 ts = f->CalcTextSizeA(f->FontSize, FLT_MAX, 0.0f, glyph);
+    dl->AddText(f, f->FontSize,
+                ImVec2(p.x + (30.0f - ts.x) * 0.5f, p.y + (30.0f - f->FontSize) * 0.5f - 1.0f),
+                theme::u32(col(theme::kAccent)), glyph);
+    ImGui::Dummy(ImVec2(30.0f, 30.0f));
 }
 
-void slider_setting_row(const char* str_id, const char* icon, const char* label, const char* desc,
-                        int* value, int min_val, int max_val, const char* unit, const char* badge = nullptr) {
-    ImGui::PushID(str_id);
-
-    const float avail_w = ImGui::GetContentRegionAvail().x;
+void card_begin(const char* id) {
     ImGui::PushStyleColor(ImGuiCol_ChildBg, col(theme::kBgCard));
     ImGui::PushStyleColor(ImGuiCol_Border, col(theme::kBorder));
     ImGui::PushStyleVar(ImGuiStyleVar_ChildRounding, theme::kCardRadius);
     ImGui::PushStyleVar(ImGuiStyleVar_ChildBorderSize, 1.0f);
-    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(16.0f, 12.0f));
-
-    std::string child_name = std::string("##slider_card_") + str_id;
-    ImGui::BeginChild(child_name.c_str(), ImVec2(avail_w, 0),
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(16.0f, 13.0f));
+    ImGui::BeginChild(id, ImVec2(ImGui::GetContentRegionAvail().x, 0),
                       ImGuiChildFlags_Borders | ImGuiChildFlags_AutoResizeY);
+}
 
-    const float content_w = ImGui::GetContentRegionAvail().x;
-    const float control_w = 260.0f;
-    const float text_w = std::max(100.0f, content_w - control_w - 20.0f);
-
-    if (icon && *icon) {
-        ImGui::PushFont(fonts::current().heading);
-        ImGui::TextUnformatted(icon);
-        ImGui::PopFont();
-        ImGui::SameLine(0, 12.0f);
-    }
-
-    ImGui::BeginGroup();
-    ImGui::PushFont(fonts::current().body);
-    ImGui::PushStyleColor(ImGuiCol_Text, col(theme::kTextPrimary));
-    ImGui::TextUnformatted(label);
-    ImGui::PopStyleColor();
-    ImGui::PopFont();
-
-    if (badge && *badge) {
-        ImGui::SameLine(0, 8.0f);
-        widgets::status_pill(badge, col(theme::kAccent), col(theme::kAccentDim));
-    }
-
-    if (desc && *desc) {
-        widgets::body_text(desc, text_w, col(theme::kTextMuted));
-    }
-    ImGui::EndGroup();
-
-    // Right-aligned slider + value pill
-    ImGui::SameLine(std::max(0.0f, content_w - control_w));
-    ImGui::BeginGroup();
-
-    const float slider_w = 175.0f;
-    ImGui::SetNextItemWidth(slider_w);
-    ImGui::PushStyleColor(ImGuiCol_SliderGrab, col(theme::kAccent));
-    ImGui::PushStyleColor(ImGuiCol_SliderGrabActive, col(theme::kAccentHover));
-    ImGui::PushStyleColor(ImGuiCol_FrameBg, col(theme::kInput));
-    ImGui::PushStyleColor(ImGuiCol_FrameBgHovered, col(theme::kBgHover));
-    ImGui::PushStyleVar(ImGuiStyleVar_FrameRounding, 4.0f);
-
-    char slider_id[32];
-    std::snprintf(slider_id, sizeof(slider_id), "##slider_%s", str_id);
-    ImGui::SliderInt(slider_id, value, min_val, max_val, "");
-
-    ImGui::PopStyleVar();
-    ImGui::PopStyleColor(4);
-
-    ImGui::SameLine(0, 10.0f);
-    char val_buf[32];
-    std::snprintf(val_buf, sizeof(val_buf), "%d %s", *value, unit);
-    widgets::status_pill(val_buf, col(theme::kAccent), col(theme::kInput));
-
-    ImGui::EndGroup();
-
+void card_end() {
     ImGui::EndChild();
     ImGui::PopStyleVar(3);
     ImGui::PopStyleColor(2);
+}
+
+bool slider_card(const char* id, const char* icon, const char* title, const char* badge_text,
+                 theme::Rgb badge_fg, const std::string& desc, int* value, int min_v, int max_v,
+                 const char* unit) {
+    ImGui::PushID(id);
+    card_begin(id);
+
+    icon_tile(icon);
+    ImGui::SameLine(0, 12.0f);
+    ImGui::PushFont(fonts::current().body);
+    ImGui::PushStyleColor(ImGuiCol_Text, col(theme::kTextPrimary));
+    ImGui::TextUnformatted(title);
+    ImGui::PopStyleColor();
+    ImGui::PopFont();
+    if (badge_text && *badge_text) {
+        ImGui::SameLine(0, 10.0f);
+        widgets::badge(badge_text, badge_fg, badge_fg.r == theme::kWarn.r ? theme::kWarnBg : theme::kAccentDim);
+    }
+
+    ImGui::Dummy(ImVec2(0, 2));
+    widgets::body_text(desc, ImGui::GetContentRegionAvail().x, col(theme::kTextMuted));
+    ImGui::Dummy(ImVec2(0, 10));
+
+    const float content_w = ImGui::GetContentRegionAvail().x;
+    const float badge_w = 78.0f;
+    const float slider_w = std::max(120.0f, content_w - badge_w - 12.0f);
+    const bool changed = widgets::slider_int("##slider", value, min_v, max_v, slider_w);
+    ImGui::SameLine(0, 12.0f);
+    char val_buf[32];
+    std::snprintf(val_buf, sizeof(val_buf), "%d %s", *value, unit);
+    widgets::badge(val_buf, theme::kAccent, theme::kAccentDim);
+
+    card_end();
     ImGui::PopID();
+    return changed;
 }
 
 void card_allocation(App& app) {
@@ -179,398 +101,340 @@ void card_allocation(App& app) {
     const int max_c = app.max_cores();
     const int max_m = app.max_mem_gb();
 
-    // Auto-sync with detected reality if not actively editing
     if (!app.alloc_pending()) {
-        if (alloc.cpu_cores && *alloc.cpu_cores > 0) {
-            g_cores = static_cast<int>(*alloc.cpu_cores);
-        } else if (!g_initialised) {
-            g_cores = std::clamp(app.recommended_cores(), 2, max_c);
-        }
-
-        if (alloc.memory_gb && *alloc.memory_gb > 0) {
-            g_mem = static_cast<int>(*alloc.memory_gb);
-        } else if (!g_initialised) {
-            g_mem = std::clamp(app.recommended_mem_gb(), 3, max_m);
-        }
+        if (alloc.cpu_cores && *alloc.cpu_cores > 0) g_cores = static_cast<int>(*alloc.cpu_cores);
+        else if (!g_initialised) g_cores = std::clamp(app.recommended_cores(), 2, max_c);
+        if (alloc.memory_gb && *alloc.memory_gb > 0) g_mem = static_cast<int>(*alloc.memory_gb);
+        else if (!g_initialised) g_mem = std::clamp(app.recommended_mem_gb(), 3, max_m);
         g_initialised = true;
     }
-
     g_cores = std::clamp(g_cores, 2, max_c);
     g_mem = std::clamp(g_mem, 3, max_m);
 
     const int old_cores = g_cores;
     const int old_mem = g_mem;
 
-    // RAM Setting Card
-    const std::string ram_val = alloc.memory_gb
-                                    ? (std::to_string(*alloc.memory_gb) + " GB")
-                                    : std::string(tr("unset"));
-    char ram_desc[320];
+    const std::string ram_val = alloc.memory_gb ? (std::to_string(*alloc.memory_gb) + " GB")
+                                                : std::string(tr("unset"));
+    char ram_desc[360];
     std::snprintf(ram_desc, sizeof(ram_desc),
-                  tr("Sets vm_memory_gb in GameLoop registry. Measured: the guest used "
-                     "2.7 GB of 6 - more RAM only takes headroom from Windows. "
-                     "Recommended: %d GB. Currently assigned: %s."),
+                  tr("VM RAM in GameLoop's registry. Measured: the guest used 2.7 GB of 6, so more "
+                     "only takes headroom from Windows. Recommended: %d GB. Currently assigned: %s."),
                   app.recommended_mem_gb(), ram_val.c_str());
-    // The badge is the safety signal: past the evidence-backed recommendation
-    // the slider still works (the apply guard, not the slider, is what refuses
-    // an allocation the host cannot spare) but the user should see it.
-    const char* ram_badge =
-        g_mem > app.recommended_mem_gb() ? tr("ABOVE RECOMMENDED") : tr("LIVE SYNCED");
-    slider_setting_row("ram", "\uE7F8", tr("VM Memory (RAM) Allocation"), ram_desc,
-                       &g_mem, 3, max_m, "GB", ram_badge);
+    const bool ram_high = g_mem > app.recommended_mem_gb();
+    slider_card("vm_ram_card", "\uE7F8", tr("VM Memory (RAM) Allocation"),
+                ram_high ? tr("ABOVE RECOMMENDED") : tr("RECOMMENDED"),
+                ram_high ? theme::kWarn : theme::kAccent, ram_desc, &g_mem, 3, max_m, "GB");
 
-    ImGui::Dummy(ImVec2(0, 4));
+    ImGui::Dummy(ImVec2(0, 8));
 
-    // CPU Cores Setting Card
-    const std::string cores_val = alloc.cpu_cores
-                                      ? (std::to_string(*alloc.cpu_cores) + " Cores")
-                                      : std::string(tr("unset"));
-    char cores_desc[320];
+    const std::string cores_val = alloc.cpu_cores ? (std::to_string(*alloc.cpu_cores) + " Cores")
+                                                  : std::string(tr("unset"));
+    char cores_desc[360];
     std::snprintf(cores_desc, sizeof(cores_desc),
-                  tr("Allocates physical execution threads for the emulated Android subsystem. "
-                     "Measured: CODM peaks at 3.56 of 4 vCPU - more is never used. "
-                     "Recommended: %d cores. Currently: %s."),
+                  tr("Virtual CPU cores for the Android subsystem. Measured: CODM peaks at 3.56 of "
+                     "4 vCPU, so extra cores go unused. Recommended: %d. Currently: %s."),
                   app.recommended_cores(), cores_val.c_str());
-    const char* cores_badge =
-        g_cores > app.recommended_cores() ? tr("ABOVE RECOMMENDED") : tr("LIVE SYNCED");
-    slider_setting_row("cores", "\uE945", tr("Virtual CPU Cores"), cores_desc,
-                       &g_cores, 2, max_c, tr("Cores"), cores_badge);
+    const bool cores_high = g_cores > app.recommended_cores();
+    slider_card("vm_cores_card", "\uE945", tr("Virtual CPU Cores"),
+                cores_high ? tr("ABOVE RECOMMENDED") : tr("RECOMMENDED"),
+                cores_high ? theme::kWarn : theme::kAccent, cores_desc, &g_cores, 2, max_c,
+                tr("Cores"));
 
-    // Queue allocation changes if modified
     if (g_cores != old_cores || g_mem != old_mem) {
         app.set_alloc_pending(g_cores, g_mem, true);
     }
 }
 
-void card_clarity(App& app) {
-    int detected_clarity = 0;
-    if (!app.dashboard().local_user_config.empty()) {
-        try {
-            const auto j = nlohmann::json::parse(app.dashboard().local_user_config);
-            if (j.contains("clarity")) {
-                if (j["clarity"].is_number()) {
-                    detected_clarity = j["clarity"].get<int>();
-                } else if (j["clarity"].is_string()) {
-                    detected_clarity = std::stoi(j["clarity"].get<std::string>());
-                }
-            }
-        } catch (...) {}
+// GameLoop's clarity enum (taken from its own UI bundle, ClarityType):
+//   0 = Auto (default), 1 = 4K, 2 = 2K, 3 = 1080p, 4 = 900p, 5 = 720p.
+// The old control only knew 1..3 ("Low / Clearer / High"), so a live value of
+// 4 or 5 was rejected and the card showed the default 2 instead. The control
+// now shows the real value and offers every option GameLoop accepts.
+struct ClarityOption {
+    int value;
+    const char* label;
+};
+constexpr ClarityOption kClarityOptions[] = {
+    {0, "Auto"}, {1, "4K"}, {2, "2K"}, {3, "1080p"}, {4, "900p"}, {5, "720p"},
+};
+constexpr int kClarityCount = static_cast<int>(sizeof(kClarityOptions) / sizeof(kClarityOptions[0]));
+
+const char* clarity_label(int value) {
+    for (const auto& o : kClarityOptions) {
+        if (o.value == value) return o.label;
     }
-
-    int level = app.clarity_level();
-    if (!app.clarity_pending() && detected_clarity >= 1 && detected_clarity <= 3) {
-        level = detected_clarity;
-    }
-
-    const float avail_w = ImGui::GetContentRegionAvail().x;
-    ImGui::PushStyleColor(ImGuiCol_ChildBg, col(theme::kBgCard));
-    ImGui::PushStyleColor(ImGuiCol_Border, col(theme::kBorder));
-    ImGui::PushStyleVar(ImGuiStyleVar_ChildRounding, theme::kCardRadius);
-    ImGui::PushStyleVar(ImGuiStyleVar_ChildBorderSize, 1.0f);
-    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(16.0f, 12.0f));
-
-    ImGui::BeginChild("##clarity_card", ImVec2(avail_w, 0),
-                      ImGuiChildFlags_Borders | ImGuiChildFlags_AutoResizeY);
-
-    const float content_w = ImGui::GetContentRegionAvail().x;
-    const float control_w = 360.0f;
-    const float text_w = std::max(100.0f, content_w - control_w - 20.0f);
-
-    ImGui::PushFont(fonts::current().heading);
-    ImGui::TextUnformatted("\uE8B9");
-    ImGui::PopFont();
-    ImGui::SameLine(0, 12.0f);
-
-    ImGui::BeginGroup();
-    ImGui::PushFont(fonts::current().body);
-    ImGui::PushStyleColor(ImGuiCol_Text, col(theme::kTextPrimary));
-    ImGui::TextUnformatted(tr("Render Clarity Tier"));
-    ImGui::PopStyleColor();
-    ImGui::PopFont();
-    widgets::help_marker(tr("Render resolution. Tier 2 = clearer textures AND higher FPS here. "
-                         "Tier 1 was actually LAGGIER (shifts work to the CPU). "
-                         "Tier 3 = highest GPU cost, slower than tier 2 on this engine."));
-
-    ImGui::SameLine(0, 8.0f);
-    widgets::status_pill(tr("TIER 2 RECOMMENDED"), col(theme::kAccent), col(theme::kAccentDim));
-
-    char tier_buf[80];
-    if (detected_clarity >= 1 && detected_clarity <= 3) {
-        std::snprintf(tier_buf, sizeof(tier_buf), tr("Currently in GameLoop: Tier %d"),
-                      detected_clarity);
-    } else {
-        std::snprintf(tier_buf, sizeof(tier_buf), "%s",
-                      tr("Currently in GameLoop: auto / unset"));
-    }
-    widgets::body_text(tier_buf, text_w, col(theme::kTextMuted));
-    widgets::body_text(tr("Tier 2 gives cleaner textures & highest FPS without shifting emulation workload to CPU threads."),
-                       text_w, col(theme::kTextDim));
-    ImGui::EndGroup();
-
-    ImGui::SameLine(std::max(0.0f, content_w - control_w));
-    ImGui::BeginGroup();
-    ImGui::SetNextItemWidth(control_w);
-    if (clarity_selector(&level)) {
-        app.set_clarity_pending(level, true);
-    }
-    ImGui::EndGroup();
-
-    ImGui::EndChild();
-    ImGui::PopStyleVar(3);
-    ImGui::PopStyleColor(2);
+    return nullptr;
 }
 
-void card_renderer() {
-    const auto alloc = reg::perf_allocation();
+// -1 when the key is absent or unreadable (GameLoop then behaves as Auto).
+int parse_clarity(const std::string& luc) {
+    if (luc.empty()) return -1;
+    try {
+        const auto j = nlohmann::json::parse(luc);
+        if (!j.contains("clarity")) return -1;
+        const auto& c = j["clarity"];
+        if (c.is_number_integer()) return c.get<int>();
+        if (c.is_number()) return static_cast<int>(c.get<double>());
+        if (c.is_string()) {
+            try {
+                return std::stoi(c.get<std::string>());
+            } catch (...) {
+                return -1;
+            }
+        }
+    } catch (...) {}
+    return -1;
+}
 
-    const float avail_w = ImGui::GetContentRegionAvail().x;
-    ImGui::PushStyleColor(ImGuiCol_ChildBg, col(theme::kBgCard));
-    ImGui::PushStyleColor(ImGuiCol_Border, col(theme::kBorder));
-    ImGui::PushStyleVar(ImGuiStyleVar_ChildRounding, theme::kCardRadius);
-    ImGui::PushStyleVar(ImGuiStyleVar_ChildBorderSize, 1.0f);
-    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(16.0f, 12.0f));
+void card_clarity(App& app) {
+    const int detected = parse_clarity(app.dashboard().local_user_config);
 
-    ImGui::BeginChild("##renderer_card", ImVec2(avail_w, 0),
-                      ImGuiChildFlags_Borders | ImGuiChildFlags_AutoResizeY);
+    // A queued level that now equals the live value is not a change.
+    if (app.clarity_pending() && detected >= 0 && app.clarity_level() == detected) {
+        app.set_clarity_pending(detected, false);
+    }
 
+    const bool pending = app.clarity_pending();
+    int selected = pending ? app.clarity_level() : (detected >= 0 ? detected : 0);
+    if (selected < 0 || selected >= kClarityCount) selected = 0;
+
+    card_begin("##clarity_card");
+    icon_tile("\uE8B9");
+    ImGui::SameLine(0, 12.0f);
+    ImGui::PushFont(fonts::current().body);
+    ImGui::PushStyleColor(ImGuiCol_Text, col(theme::kTextPrimary));
+    ImGui::TextUnformatted(tr("Render Clarity"));
+    ImGui::PopStyleColor();
+    ImGui::PopFont();
+
+    // Badge shows the live value, or the queued change when there is one.
+    ImGui::SameLine(0, 10.0f);
+    {
+        char badge_buf[48];
+        if (pending) {
+            const char* new_lbl = clarity_label(app.clarity_level());
+            std::snprintf(badge_buf, sizeof(badge_buf), tr("PENDING: %s"), new_lbl ? new_lbl : "?");
+            widgets::badge(badge_buf, theme::kWarn, theme::kWarnBg);
+        } else {
+            const char* live_lbl = detected >= 0 ? clarity_label(detected) : nullptr;
+            if (live_lbl) std::snprintf(badge_buf, sizeof(badge_buf), tr("CURRENT: %s"), live_lbl);
+            else std::snprintf(badge_buf, sizeof(badge_buf), "%s", tr("CURRENT: not set"));
+            widgets::badge(badge_buf, theme::kAccent, theme::kAccentDim);
+        }
+    }
+
+    ImGui::Dummy(ImVec2(0, 2));
+    char cur_buf[160];
+    if (detected >= 0) {
+        const char* lbl = clarity_label(detected);
+        if (lbl) {
+            std::snprintf(cur_buf, sizeof(cur_buf), tr("Currently in GameLoop: %s (%d)."), lbl, detected);
+        } else {
+            std::snprintf(cur_buf, sizeof(cur_buf), tr("Currently in GameLoop: value %d."), detected);
+        }
+    } else {
+        std::snprintf(cur_buf, sizeof(cur_buf), "%s", tr("Currently in GameLoop: not set."));
+    }
+    widgets::body_text(std::string(cur_buf) + " " +
+                           tr("Clarity picks the render resolution: Auto, 4K, 2K, 1080p, 900p or 720p. "
+                              "Higher resolutions look sharper and use more GPU; lower ones render fewer pixels."),
+                       ImGui::GetContentRegionAvail().x, col(theme::kTextMuted));
+    ImGui::Dummy(ImVec2(0, 10));
+
+    const char* labels[kClarityCount];
+    for (int i = 0; i < kClarityCount; ++i) labels[i] = kClarityOptions[i].label;
+    int sel = selected;
+    if (widgets::segmented_tabs("##clarity_seg", labels, kClarityCount, &sel) >= 0) {
+        const int chosen = kClarityOptions[sel].value;
+        if (detected >= 0 && chosen == detected) {
+            app.set_clarity_pending(chosen, false); // back to the live value: nothing to apply
+        } else {
+            app.set_clarity_pending(chosen, true);
+        }
+    }
+    card_end();
+    guide::set_anchor("clarity", ImGui::GetItemRectMin(), ImGui::GetItemRectMax());
+}
+
+void card_renderer(const reg::PerfAllocation& alloc) {
+    card_begin("##renderer_card");
     ImGui::PushFont(fonts::current().body);
     ImGui::PushStyleColor(ImGuiCol_Text, col(theme::kTextPrimary));
     ImGui::TextUnformatted(tr("DirectX / Engine Renderer (Read-Only)"));
     ImGui::PopStyleColor();
     ImGui::PopFont();
     widgets::help_marker(tr("Auto (0) is the official vendor path: GameLoop switches "
-                         "between DirectX+ and OpenGL+ per game map. The tuner "
-                         "preserves this to prevent shader compiler crashes."));
-
+                            "between DirectX+ and OpenGL+ per game map. The tuner "
+                            "preserves this to prevent shader compiler crashes."));
     const auto val = [](const reg::RegValue& v) -> std::string {
         return v ? std::to_string(*v) : std::string("unset");
     };
-
     widgets::kv_row("RenderMode",
                     val(alloc.render_mode) + " - " +
                         str::to_utf8(reg::render_mode_label(alloc.render_mode)));
     widgets::kv_row("RenderUserType",
                     val(alloc.render_user_type) + " - " +
                         str::to_utf8(reg::render_user_label(alloc.render_user_type)));
-
     widgets::body_text(
-        tr("Auto (0) is the official vendor path: GameLoop automatically switches between DirectX+ and OpenGL+ per game map. "
-           "The tuner intentionally preserves this to prevent shader compiler crashes."),
+        tr("The tuner intentionally keeps the vendor Auto (0) path to avoid shader-compiler crashes."),
         ImGui::GetContentRegionAvail().x, col(theme::kTextDim));
+    card_end();
+}
 
-    ImGui::EndChild();
-    ImGui::PopStyleVar(3);
-    ImGui::PopStyleColor(2);
+void section_title(const char* title, const char* help) {
+    ImGui::PushFont(fonts::current().body);
+    ImGui::PushStyleColor(ImGuiCol_Text, col(theme::kTextPrimary));
+    ImGui::TextUnformatted(title);
+    ImGui::PopStyleColor();
+    ImGui::PopFont();
+    if (help && *help) widgets::help_marker(help);
 }
 
 } // namespace
 
 void draw_performance(App& app) {
-    theme::push_transparent();
-    ImGui::BeginChild("##perf_page", ImVec2(0, 0), ImGuiChildFlags_None,
-                      ImGuiWindowFlags_NoScrollbar);
-    ImGui::BeginChild("##perf_scroll", ImVec2(0, 0), ImGuiChildFlags_None);
-    theme::pop_transparent();
+    theme::begin_page("##perf_scroll");
 
-    // ── 1. Windows 11 Page Header with Action Buttons ──────────────────────
+    // ── Header with contextual actions ─────────────────────────────────────
     const float avail_w = ImGui::GetContentRegionAvail().x;
+    const int pending_n = app.pending_count();
+    const bool show_actions = avail_w >= 760.0f;
+
     ImGui::BeginGroup();
-    ImGui::PushFont(fonts::current().heading);
+    ImGui::PushFont(fonts::current().title);
     ImGui::PushStyleColor(ImGuiCol_Text, col(theme::kTextPrimary));
-    ImGui::TextUnformatted(tr("Performance & Resource Allocation"));
+    ImGui::TextUnformatted(tr("Performance"));
     ImGui::PopStyleColor();
     ImGui::PopFont();
-
-    ImGui::PushStyleColor(ImGuiCol_Text, col(theme::kTextMuted));
-    ImGui::TextUnformatted(tr("Synchronize VM hardware limits, direct DirectX rendering, and input latency directly to GameLoop."));
-    ImGui::PopStyleColor();
+    widgets::body_text(tr("VM resources, render clarity and input latency."),
+                       show_actions ? avail_w - 200.0f : avail_w, col(theme::kTextMuted));
     ImGui::EndGroup();
 
-    // Action buttons docked to top right
-    const int pending_n = app.pending_count();
-    const float btn_h = 30.0f;
-    const float btn_w = 140.0f;
-    const float actions_w = btn_w * 2.0f + 10.0f;
-
-    if (avail_w > 640.0f) {
+    if (show_actions) {
+        const float actions_w = (pending_n > 0 ? 180.0f + 10.0f + 156.0f : 180.0f);
         ImGui::SameLine(avail_w - actions_w);
         ImGui::BeginGroup();
-
-        // Close GameLoop Button
-        const bool can_close = !app.busy();
-        ImGui::BeginDisabled(!can_close);
-        ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.22f, 0.12f, 0.12f, 1.0f));
-        ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImVec4(0.35f, 0.15f, 0.15f, 1.0f));
-        ImGui::PushStyleColor(ImGuiCol_Text, col(theme::kError));
-        ImGui::PushStyleVar(ImGuiStyleVar_FrameRounding, theme::kCardRadius);
-        const std::string close_label = std::string("\xE2\x9C\x95 ") + tr("Close GameLoop");
-        if (ImGui::Button(close_label.c_str(), ImVec2(btn_w, btn_h))) {
+        if (widgets::danger_button(tr("Close GameLoop"), "\uE711", 180.0f, !app.busy(), 36.0f)) {
             app.close_gameloop();
         }
-        ImGui::PopStyleVar();
-        ImGui::PopStyleColor(3);
-        ImGui::EndDisabled();
-
-        ImGui::SameLine(0, 10.0f);
-
-        // Apply Button
-        const bool can_apply = pending_n > 0 && !app.busy();
-        char apply_label[48];
         if (pending_n > 0) {
-            char n_buf[32];
-            std::snprintf(n_buf, sizeof(n_buf), tr("Apply (%d)"), pending_n);
-            std::snprintf(apply_label, sizeof(apply_label), "\xE2\x9C\x93 %s", n_buf);
-        } else {
-            std::snprintf(apply_label, sizeof(apply_label), "\xE2\x9C\x93 %s", tr("Apply Changes"));
+            ImGui::SameLine(0, 10.0f);
+            char apply_label[48];
+            std::snprintf(apply_label, sizeof(apply_label), tr("Apply (%d)"), pending_n);
+            if (widgets::primary_button(apply_label, "\uE73E", 156.0f, !app.busy(), 36.0f)) {
+                app.apply_all();
+            }
         }
-
-        ImGui::BeginDisabled(!can_apply);
-        ImGui::PushStyleColor(ImGuiCol_Button, col(theme::kAccent));
-        ImGui::PushStyleColor(ImGuiCol_ButtonHovered, col(theme::kAccentHover));
-        ImGui::PushStyleColor(ImGuiCol_Text, col(theme::kOnAccent));
-        ImGui::PushStyleVar(ImGuiStyleVar_FrameRounding, theme::kCardRadius);
-        if (ImGui::Button(apply_label, ImVec2(btn_w, btn_h))) {
-            app.apply_all();
-        }
-        ImGui::PopStyleVar();
-        ImGui::PopStyleColor(3);
-        ImGui::EndDisabled();
-
         ImGui::EndGroup();
     }
 
     ImGui::Dummy(ImVec2(0, 10));
 
-    // ── 2. Windows 11 InfoBar & Presets Banner ─────────────────────────────
     const auto& host = app.host();
     const auto& alloc = app.dashboard().alloc;
-    const std::string cur_m_str = alloc.memory_gb
-                                      ? (std::to_string(*alloc.memory_gb) + " GB RAM")
-                                      : std::string(tr("unset"));
-    const std::string cur_c_str = alloc.cpu_cores
-                                      ? (std::to_string(*alloc.cpu_cores) + " Cores")
-                                      : std::string(tr("unset"));
-
+    const std::string cur_m_str = alloc.memory_gb ? (std::to_string(*alloc.memory_gb) + " GB RAM")
+                                                  : std::string(tr("unset"));
+    const std::string cur_c_str = alloc.cpu_cores ? (std::to_string(*alloc.cpu_cores) + " Cores")
+                                                  : std::string(tr("unset"));
     char info_msg[256];
     std::snprintf(info_msg, sizeof(info_msg),
-                  tr("Host detected with %d Cores & %d GB RAM. GameLoop currently allocated: %s, %s."),
+                  tr("Host: %d logical cores, %d GB RAM. GameLoop currently allocated: %s, %s."),
                   host.cores, host.mem_gb, cur_m_str.c_str(), cur_c_str.c_str());
-
-    widgets::infobar("\uE946", tr("Hardware Adaptability:"), info_msg);
-
-    ImGui::Dummy(ImVec2(0, 14));
-
-    // ── 3. Section: Virtual Machine Resources ──────────────────────────────
-    ImGui::PushFont(fonts::current().body);
-    ImGui::PushStyleColor(ImGuiCol_Text, col(theme::kTextPrimary));
-    ImGui::TextUnformatted(tr("Virtual Machine Resources"));
-    ImGui::PopStyleColor();
-    ImGui::PopFont();
-    widgets::help_marker(tr("How much of your PC's CPU and RAM GameLoop's VM gets. "
-                         "Leave 1 core and 2 GB for Windows. Needs GameLoop restart."));
-
-    ImGui::Dummy(ImVec2(0, 4));
-    card_allocation(app);
-
-    ImGui::Dummy(ImVec2(0, 6));
-    card_clarity(app);
-
-    ImGui::Dummy(ImVec2(0, 16));
-
-    // ── 4. Section: Engine & Input Latency Flags ───────────────────────────
-    ImGui::PushFont(fonts::current().body);
-    ImGui::PushStyleColor(ImGuiCol_Text, col(theme::kTextPrimary));
-    ImGui::TextUnformatted(tr("Engine & Input Latency Flags"));
-    ImGui::PopStyleColor();
-    ImGui::PopFont();
-    widgets::help_marker(tr("Low-latency: smaller frame queue = best feel-per-cost (keep ON). "
-                         "Frame-gen: fake frames that add input lag (keep OFF)."));
-
-    ImGui::Dummy(ImVec2(0, 4));
-
-    for (const auto& def : fixes::for_page(fixes::Page::Performance)) {
-        bool on = app.is_pending(def.key);
-
-        std::string badge;
-        std::string icon = "\uE945"; // MDL2 LightningBolt
-        if (def.key == fixes::Key::Latency) {
-            badge = tr("LOW-LATENCY QUEUE");
-            icon = "\uE823"; // MDL2 Clock
-        } else if (def.key == fixes::Key::NoFrameGen) {
-            badge = tr("RAW FPS");
-            icon = "\uE714"; // MDL2 Play
-        }
-
-        std::string desc = std::string(tr(def.why.data()));
-        if (!def.risk.empty()) {
-            desc += "\n\n";
-            desc += tr("Risk: ");
-            desc += tr(def.risk.data());
-        }
-        if (widgets::setting_row(std::to_string(static_cast<int>(def.key)).c_str(),
-                                 icon.c_str(), tr(def.label.data()), desc, &on, badge.c_str())) {
-            app.toggle_pending(def.key, on);
-        }
-
-        ImGui::Dummy(ImVec2(0, 4));
-    }
+    widgets::infobar("\uE946", tr("Hardware snapshot"), info_msg);
 
     ImGui::Dummy(ImVec2(0, 12));
 
-    // ── 5. Section: DirectX Renderer (Read-Only) ───────────────────────────
-    card_renderer();
-
-    ImGui::Dummy(ImVec2(0, 8));
-
-    // ── 5b. Show raw values (power users) ──────────────────────────────────
-    static bool show_raw_perf = false;
-    ImGui::Checkbox(tr("Show raw values (DB rows, registry)"), &show_raw_perf);
-    if (show_raw_perf) {
-        theme::begin_card(tr("Raw performance data"));
-        const auto regalloc = reg::perf_allocation();
-        char buf[128];
-        std::snprintf(buf, sizeof(buf), "PerformanceMode=%s",
-                      regalloc.performance_mode ? std::to_string(*regalloc.performance_mode).c_str() : "unset");
-        widgets::kv_row("reg", buf);
-        std::snprintf(buf, sizeof(buf), "PerformanceMemoryGb=%s",
-                      regalloc.memory_gb ? std::to_string(*regalloc.memory_gb).c_str() : "unset");
-        widgets::kv_row("reg", buf);
-        std::snprintf(buf, sizeof(buf), "PerformanceCpuCoreNum=%s",
-                      regalloc.cpu_cores ? std::to_string(*regalloc.cpu_cores).c_str() : "unset");
-        widgets::kv_row("reg", buf);
-        std::snprintf(buf, sizeof(buf), "RenderMode=%s",
-                      regalloc.render_mode ? std::to_string(*regalloc.render_mode).c_str() : "unset");
-        widgets::kv_row("reg", buf);
-        std::snprintf(buf, sizeof(buf), "RenderUserType=%s",
-                      regalloc.render_user_type ? std::to_string(*regalloc.render_user_type).c_str() : "unset");
-        widgets::kv_row("reg", buf);
-
-        if (!app.dashboard().local_user_config.empty()) {
-            widgets::kv_row("local_user_config", app.dashboard().local_user_config);
-        }
-        if (!app.dashboard().host_config.empty()) {
-            widgets::kv_row("host_config", app.dashboard().host_config);
-        }
-        theme::end_card();
-    }
-
-    // ── 6. Section: Why These Values ───────────────────────────────────────
+    static int tab = 0;
+    const char* tabs[] = {tr("VM, Graphics & Latency"), tr("Process Priority & Live VM")};
+    (void)widgets::segmented_tabs("perf_tabs", tabs, 2, &tab);
     ImGui::Dummy(ImVec2(0, 10));
-    theme::begin_card(tr("Why These Values (Empirical Telemetry)"));
-    widgets::help_marker(tr("Empirical notes from testing on this engine. Tier 1 was "
-                         "laggier than tier 3 (shifts work to CPU). Low-latency = "
-                         "best feel-per-cost. Frame-gen = fake frames add lag."));
-    for (const auto& [key, text] : perf::explain_table()) {
-        if (key != perf::kLowLatency && key != perf::kFrameGen && key != perf::kFrameRate) {
-            continue;
+
+    if (tab == 0) {
+        section_title(tr("Virtual Machine Resources"),
+                      tr("How much of your PC's CPU and RAM GameLoop's VM gets. Needs a GameLoop restart."));
+        ImGui::Dummy(ImVec2(0, 6));
+        card_allocation(app);
+        ImGui::Dummy(ImVec2(0, 8));
+        card_clarity(app);
+
+        ImGui::Dummy(ImVec2(0, 12));
+        section_title(tr("Engine & Input Latency Flags"),
+                      tr("Low-latency: smaller frame queue = best feel-per-cost (keep ON). "
+                         "Frame-gen: fake frames that add input lag (keep OFF)."));
+        ImGui::Dummy(ImVec2(0, 6));
+
+        for (const auto& def : fixes::for_page(fixes::Page::Performance)) {
+            bool on = app.is_queued(def.key);
+            std::string badge_text;
+            std::string icon = "\uE945";
+            if (def.key == fixes::Key::Latency) {
+                badge_text = tr("LOW-LATENCY QUEUE");
+                icon = "\uE823";
+            } else if (def.key == fixes::Key::NoFrameGen) {
+                badge_text = tr("RAW FPS");
+                icon = "\uE714";
+            }
+            std::string desc = std::string(tr(def.why.data()));
+            if (!def.risk.empty()) {
+                desc += "\n";
+                desc += tr("Risk: ");
+                desc += tr(def.risk.data());
+            }
+            if (widgets::setting_row(std::to_string(static_cast<int>(def.key)).c_str(),
+                                     icon.c_str(), tr(def.label.data()), desc, &on, badge_text)) {
+                app.toggle_pending(def.key, on);
+            }
+            ImGui::Dummy(ImVec2(0, 6));
         }
-        widgets::kv_row(key, text);
+
+        ImGui::Dummy(ImVec2(0, 6));
+        card_renderer(alloc);
+
+        ImGui::Dummy(ImVec2(0, 10));
+        static bool show_advanced_perf = false;
+        if (widgets::collapsible(tr("Advanced: why these values & raw data"), &show_advanced_perf)) {
+            ImGui::Dummy(ImVec2(0, 8));
+            theme::begin_card(tr("Why These Values"));
+            for (const auto& [key, text] : perf::explain_table()) {
+                if (key != perf::kLowLatency && key != perf::kFrameGen && key != perf::kFrameRate) continue;
+                widgets::kv_row(key, text);
+            }
+            theme::end_card();
+
+            ImGui::Dummy(ImVec2(0, 8));
+            theme::begin_card(tr("Raw performance data"));
+            const auto regalloc = alloc;
+            char buf[128];
+            std::snprintf(buf, sizeof(buf), "PerformanceMode=%s",
+                          regalloc.performance_mode ? std::to_string(*regalloc.performance_mode).c_str() : "unset");
+            widgets::kv_row("reg", buf);
+            std::snprintf(buf, sizeof(buf), "PerformanceMemoryGb=%s",
+                          regalloc.memory_gb ? std::to_string(*regalloc.memory_gb).c_str() : "unset");
+            widgets::kv_row("reg", buf);
+            std::snprintf(buf, sizeof(buf), "PerformanceCpuCoreNum=%s",
+                          regalloc.cpu_cores ? std::to_string(*regalloc.cpu_cores).c_str() : "unset");
+            widgets::kv_row("reg", buf);
+            std::snprintf(buf, sizeof(buf), "RenderMode=%s",
+                          regalloc.render_mode ? std::to_string(*regalloc.render_mode).c_str() : "unset");
+            widgets::kv_row("reg", buf);
+            std::snprintf(buf, sizeof(buf), "RenderUserType=%s",
+                          regalloc.render_user_type ? std::to_string(*regalloc.render_user_type).c_str() : "unset");
+            widgets::kv_row("reg", buf);
+            if (!app.dashboard().local_user_config.empty()) {
+                widgets::kv_row("local_user_config", app.dashboard().local_user_config);
+            }
+            if (!app.dashboard().host_config.empty()) {
+                widgets::kv_row("host_config", app.dashboard().host_config);
+            }
+            theme::end_card();
+        }
+    } else {
+        draw_vm_priority_content(app);
     }
-    theme::end_card();
 
     ImGui::Dummy(ImVec2(0, 16));
-    ImGui::EndChild();
-    ImGui::EndChild();
+    theme::end_page();
 }
 
 } // namespace glt::ui

@@ -34,6 +34,12 @@ The durable fix — verified in a live session — is to:
 The whole chain is one checkbox. See [`docs/keymap-auto-switch.md`](docs/keymap-auto-switch.md)
 for the full investigation trail, including what was ruled out.
 
+No tuner handy? [`scripts-ps/Fix-KeyboardAutoSwitch.ps1`](scripts-ps/Fix-KeyboardAutoSwitch.ps1)
+(applied via `Fix-KeyboardAutoSwitch.bat` for double-click) applies the identical
+chain portably — paths, active mode and jump triggers are all discovered live, so
+it works across GameLoop generations. Full manual:
+[`docs/keyboard-autoswitch-fix.md`](docs/keyboard-autoswitch-fix.md).
+
 ---
 
 ## Requirements

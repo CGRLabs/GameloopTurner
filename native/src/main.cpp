@@ -33,6 +33,7 @@
 #include <tchar.h>
 
 #include <algorithm>
+#include <chrono>
 #include <cstdio>
 #include <iostream>
 #include <string>
@@ -43,6 +44,7 @@
 #include "backends/imgui_impl_win32.h"
 #include "imgui.h"
 
+#include "glt/core/i18n.hpp"
 #include "glt/core/log.hpp"
 #include "glt/core/backups.hpp"
 #include "glt/core/db.hpp"
@@ -53,12 +55,16 @@
 #include "glt/core/procs.hpp"
 #include "glt/core/registry.hpp"
 #include "glt/core/report.hpp"
+#include "glt/core/settings.hpp"
 
 #include <nlohmann/json.hpp>
 #include "glt/core/strings.hpp"
 #include "glt/core/update.hpp"
 #include "glt/ui/app.hpp"
 #include "glt/ui/fonts.hpp"
+#include "glt/ui/guide.hpp"
+#include "glt/ui/icon.hpp"
+#include "glt/ui/intro.hpp"
 #include "glt/ui/page_dashboard.hpp"
 #include "glt/ui/pages.hpp"
 #include "glt/ui/sidebar.hpp"
@@ -86,10 +92,10 @@ constexpr int kSleepHiddenMs = 1000;  // ~1 fps while minimised
 // drop to 4 fps the instant the button is released.
 constexpr ULONGLONG kActiveHoldMs = 400;
 
-constexpr int kMinWidth = 800;  // mirrors the Python minsize
+constexpr int kMinWidth = 900;
 constexpr int kMinHeight = 640;
 constexpr int kDefaultWidth = 1180;
-constexpr int kDefaultHeight = 760;
+constexpr int kDefaultHeight = 780;
 
 constexpr wchar_t kWindowClass[] = L"GameLoopTunerHost";
 constexpr wchar_t kWindowTitle[] = L"GameLoop Tuner";
@@ -131,33 +137,9 @@ void mark_interaction() {
 
 // ── Idle policy ──────────────────────────────────────────────────────────────
 
-int frame_sleep_ms() {
-    if (g_host.hovered && g_host.foreground) return kSleepActiveMs;
-
-    const ULONGLONG since = ::GetTickCount64() - g_host.last_input;
-    if (since < kActiveHoldMs) return kSleepHoverMs;
-
-    if (g_host.foreground && !::IsIconic(g_host.hwnd)) return kSleepVisibleMs;
-    return kSleepHiddenMs;
-}
-
-// True when it is worth drawing at all. Skipping the frame entirely — not just
-// sleeping after it — is what takes the app to 0% CPU and 0% GPU while it sits
-// minimised.
-bool should_render() {
-    if (g_host.resized) return true;
-
-    // A worker is running or a modal is up: the UI is changing regardless of
-    // whether the mouse moved.
-    if (g_app && (g_app->busy() || g_app->has_pending_prompt())) return true;
-
-    ImGuiIO& io = ImGui::GetIO();
-    if (io.MouseDelta.x != 0.0f || io.MouseDelta.y != 0.0f) return true;
-    if (ImGui::IsAnyItemHovered()) return true;
-    if (ImGui::IsAnyItemActive()) return true;
-
-    return frame_sleep_ms() == kSleepActiveMs;
-}
+// Frame pacing is timer-driven in wWinMain (~60 fps while animating/hovered,
+// ~30 fps idle, slower unfocused/minimised). That guarantees worker posts, log
+// lines and toasts are rendered even when the mouse is completely still.
 
 // ── DX11 ─────────────────────────────────────────────────────────────────────
 
@@ -285,8 +267,16 @@ LRESULT WINAPI wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
 
         case WM_GETMINMAXINFO:
             if (auto* mmi = reinterpret_cast<MINMAXINFO*>(lp)) {
-                mmi->ptMinTrackSize.x = kMinWidth;
-                mmi->ptMinTrackSize.y = kMinHeight;
+                RECT wa{};
+                if (::SystemParametersInfoW(SPI_GETWORKAREA, 0, &wa, 0)) {
+                    const int mw = (std::max)(720, static_cast<int>(wa.right - wa.left) - 16);
+                    const int mh = (std::max)(520, static_cast<int>(wa.bottom - wa.top) - 16);
+                    mmi->ptMinTrackSize.x = (std::min)(kMinWidth, mw);
+                    mmi->ptMinTrackSize.y = (std::min)(kMinHeight, mh);
+                } else {
+                    mmi->ptMinTrackSize.x = 800;
+                    mmi->ptMinTrackSize.y = 600;
+                }
             }
             return 0;
 
@@ -334,29 +324,90 @@ void draw_modal(glt::ui::App& app) {
     if (ImGui::BeginPopupModal("##confirm", &open,
                                ImGuiWindowFlags_AlwaysAutoResize |
                                    ImGuiWindowFlags_NoSavedSettings)) {
+        const auto& details = app.pending_prompt_details();
         ImGui::PushFont(glt::ui::fonts::current().heading);
-        ImGui::TextUnformatted("Confirm");
+        ImGui::TextUnformatted(details.title.c_str());
         ImGui::PopFont();
 
         ImGui::Separator();
-        ImGui::TextWrapped("%s", app.pending_prompt().c_str());
-        ImGui::Dummy(ImVec2(0, 12));
+        ImGui::Dummy(ImVec2(0, 4));
+        ImGui::PushTextWrapPos(ImGui::GetCursorPosX() + ImGui::GetContentRegionAvail().x);
+        ImGui::TextUnformatted(app.pending_prompt().c_str());
+        ImGui::PopTextWrapPos();
 
-        const float avail = ImGui::GetContentRegionAvail().x;
-        const float half = (avail - 8.0f) * 0.5f;
+        // Detailed confirmations list exactly what will change and what will
+        // NOT be covered, so nothing is a surprise after pressing the button.
+        auto draw_list = [&](const char* heading, const std::vector<std::string>& items,
+                             ImU32 marker, ImU32 text_col) {
+            if (items.empty()) return;
+            ImGui::Dummy(ImVec2(0, 10));
+            ImGui::PushFont(glt::ui::fonts::current().small_text);
+            ImGui::PushStyleColor(ImGuiCol_Text, glt::ui::theme::vec(glt::ui::theme::kTextPrimary));
+            ImGui::TextUnformatted(heading);
+            ImGui::PopStyleColor();
+            ImGui::Dummy(ImVec2(0, 4));
+            for (const auto& line : items) {
+                const ImVec2 p = ImGui::GetCursorScreenPos();
+                const float lh = ImGui::GetTextLineHeight();
+                ImGui::GetWindowDrawList()->AddCircleFilled(
+                    ImVec2(p.x + 5.0f, p.y + lh * 0.5f), 3.0f, marker, 12);
+                ImGui::Dummy(ImVec2(14.0f, 0.0f));
+                ImGui::SameLine(0, 4.0f);
+                ImGui::PushStyleColor(ImGuiCol_Text, text_col);
+                ImGui::PushTextWrapPos(ImGui::GetCursorPosX() + ImGui::GetContentRegionAvail().x);
+                ImGui::TextUnformatted(line.c_str());
+                ImGui::PopTextWrapPos();
+                ImGui::PopStyleColor();
+                ImGui::Dummy(ImVec2(0, 3));
+            }
+            ImGui::PopFont();
+        };
+        draw_list("Will be restored:", details.restores,
+                  glt::ui::theme::u32(glt::ui::theme::vec(glt::ui::theme::kOk)),
+                  glt::ui::theme::u32(glt::ui::theme::vec(glt::ui::theme::kTextMuted)));
+        draw_list("Not covered by this button:", details.not_covered,
+                  glt::ui::theme::u32(glt::ui::theme::vec(glt::ui::theme::kWarn)),
+                  glt::ui::theme::u32(glt::ui::theme::vec(glt::ui::theme::kTextDim)));
 
-        ImGui::PushStyleColor(ImGuiCol_Button,
-                              ImGui::GetStyleColorVec4(ImGuiCol_SliderGrab));
-        if (ImGui::Button("Yes", ImVec2(half, 32.0f))) {
-            ImGui::CloseCurrentPopup();
-            app.answer_prompt(true);
-        }
-        ImGui::PopStyleColor();
+        ImGui::Dummy(ImVec2(0, 14));
 
-        ImGui::SameLine(0, 8.0f);
-        if (ImGui::Button("No", ImVec2(half, 32.0f))) {
+        if (ImGui::IsKeyPressed(ImGuiKey_Escape, false)) {
             ImGui::CloseCurrentPopup();
             app.answer_prompt(false);
+            ImGui::EndPopup();
+            if (!open) app.answer_prompt(false);
+            return;
+        }
+
+        const float avail = ImGui::GetContentRegionAvail().x;
+        if (details.confirm_label == "Yes") {
+            const float half = (avail - 8.0f) * 0.5f;
+            if (glt::ui::widgets::primary_button(glt::i18n::tr(details.confirm_label.c_str()), {},
+                                                 half, true, 36.0f)) {
+                ImGui::CloseCurrentPopup();
+                app.answer_prompt(true);
+            }
+            ImGui::SameLine(0, 10.0f);
+            if (glt::ui::widgets::secondary_button(glt::i18n::tr(details.cancel_label.c_str()), {},
+                                                   half, true, 36.0f)) {
+                ImGui::CloseCurrentPopup();
+                app.answer_prompt(false);
+            }
+        } else {
+            // Wide, explicit confirm label for the restore-point dialog.
+            const float cancel_w = 120.0f;
+            const float confirm_w = std::max(180.0f, avail - cancel_w - 10.0f);
+            if (glt::ui::widgets::primary_button(glt::i18n::tr(details.confirm_label.c_str()),
+                                                 "\uE72C", confirm_w, true, 38.0f)) {
+                ImGui::CloseCurrentPopup();
+                app.answer_prompt(true);
+            }
+            ImGui::SameLine(0, 10.0f);
+            if (glt::ui::widgets::secondary_button(glt::i18n::tr(details.cancel_label.c_str()), {},
+                                                   cancel_w, true, 38.0f)) {
+                ImGui::CloseCurrentPopup();
+                app.answer_prompt(false);
+            }
         }
 
         ImGui::EndPopup();
@@ -368,10 +419,12 @@ void draw_modal(glt::ui::App& app) {
 
 // ── Frame ────────────────────────────────────────────────────────────────────
 
-void render_frame(glt::ui::App& app) {
+void render_frame(glt::ui::App& app, glt::ui::intro::State& intro_state,
+                  glt::ui::guide::State& guide_state) {
     ImGui_ImplDX11_NewFrame();
     ImGui_ImplWin32_NewFrame();
     ImGui::NewFrame();
+    glt::ui::guide::begin_frame();
 
     // Background work first, so THIS frame displays its results.
     app.drain();
@@ -408,6 +461,8 @@ void render_frame(glt::ui::App& app) {
                      ImGuiWindowFlags_NoBringToFrontOnFocus |
                      ImGuiWindowFlags_NoSavedSettings);
 
+    const bool intro_blocking = intro_state.active && !intro_state.fading;
+    if (!intro_blocking) {
     draw_sidebar(app);
 
     ImGui::SameLine(0, 0);
@@ -415,11 +470,11 @@ void render_frame(glt::ui::App& app) {
         case glt::ui::Page::Dashboard:   glt::ui::draw_dashboard(app);   break;
         case glt::ui::Page::Keymaps:     glt::ui::draw_keymaps(app);     break;
         case glt::ui::Page::Performance: glt::ui::draw_performance(app); break;
-        case glt::ui::Page::VmPriority:  glt::ui::draw_vm_priority(app); break;
+        case glt::ui::Page::VmPriority:  glt::ui::draw_performance(app); break;
         case glt::ui::Page::Network:     glt::ui::draw_network(app);     break;
         case glt::ui::Page::Backups:     glt::ui::draw_backups(app);     break;
         case glt::ui::Page::Logs:        glt::ui::draw_logs(app);        break;
-        case glt::ui::Page::About:       glt::ui::draw_about(app);       break;
+        case glt::ui::Page::Settings:    glt::ui::draw_settings(app);    break;
     }
 
     // Opened while the host window is the current one, so the modal dims only
@@ -441,20 +496,18 @@ void render_frame(glt::ui::App& app) {
                 ImGui::SetNextWindowPos(pos, ImGuiCond_Always, ImVec2(1.0f, 1.0f));
                 ImGui::SetNextWindowBgAlpha(0.95f);
 
-                ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding, 8.0f);
+                ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding, 10.0f);
                 ImGui::PushStyleVar(ImGuiStyleVar_WindowBorderSize, 1.0f);
-                ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(14.0f, 10.0f));
+                ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(16.0f, 12.0f));
 
-                const ImVec4 bg_col = (toast.level == glt::log::Level::Error)
-                                          ? ImVec4(0.25f, 0.08f, 0.08f, 1.0f)
-                                          : (toast.level == glt::log::Level::Warning)
-                                                ? ImVec4(0.25f, 0.18f, 0.05f, 1.0f)
-                                                : ImVec4(0.08f, 0.22f, 0.14f, 1.0f);
-                const ImVec4 border_col = (toast.level == glt::log::Level::Error)
-                                              ? ImVec4(0.85f, 0.25f, 0.25f, 0.8f)
-                                              : (toast.level == glt::log::Level::Warning)
-                                                    ? ImVec4(0.85f, 0.60f, 0.15f, 0.8f)
-                                                    : ImVec4(0.20f, 0.75f, 0.45f, 0.8f);
+                const bool is_err = toast.level == glt::log::Level::Error;
+                const bool is_warn = toast.level == glt::log::Level::Warning;
+                const ImVec4 bg_col = is_err ? ImVec4(0.16f, 0.06f, 0.09f, 0.97f)
+                                      : is_warn ? ImVec4(0.15f, 0.11f, 0.05f, 0.97f)
+                                                : ImVec4(0.06f, 0.10f, 0.17f, 0.97f);
+                const ImVec4 border_col = is_err ? glt::ui::theme::vec(glt::ui::theme::kError)
+                                          : is_warn ? glt::ui::theme::vec(glt::ui::theme::kWarn)
+                                                    : glt::ui::theme::vec(glt::ui::theme::kAccent);
 
                 ImGui::PushStyleColor(ImGuiCol_WindowBg, bg_col);
                 ImGui::PushStyleColor(ImGuiCol_Border, border_col);
@@ -482,6 +535,24 @@ void render_frame(glt::ui::App& app) {
                 ImGui::PopStyleVar(3);
             }
         }
+    }
+
+    } // !intro_blocking
+
+    // Startup intro is painted on the host window's foreground drawlist so it
+    // always covers the whole client area, then fades into the UI.
+    if (intro_state.active) {
+        glt::ui::intro::draw_overlay(app, intro_state);
+    }
+
+    // First-run spotlight guide: dim everything except the highlighted widget.
+    if (guide_state.active && !intro_state.active) {
+        // Capture clicks on the dimmed area so they cannot reach controls below.
+        if (!app.has_pending_prompt()) {
+            ImGui::SetCursorScreenPos(ImGui::GetWindowPos());
+            ImGui::InvisibleButton("##guide_blocker", ImGui::GetWindowSize());
+        }
+        glt::ui::guide::draw(app, guide_state);
     }
 
     ImGui::End();
@@ -1097,7 +1168,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, LPWSTR, int) {
                     tee("  --convert-keymap <hub.txt> <template.txt> <out.txt>\n");
                     tee("                                      convert a Hub keymap export to this build's format\n");
                 } else if (cmd == L"version") {
-                    tee("1.2.0.beta\n");
+                    tee(std::string(glt::report::kVersion) + "\n");
                 } else if (cmd == L"list-backups") {
                     tee(app.list_backups_sync());
                 } else if (cmd == L"create-bundle") {
@@ -1181,9 +1252,13 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, LPWSTR, int) {
     //    the drift thread, so a second instance would double the polling load.
     if (another_instance_is_running(inst)) return 0;
 
+    // Settings and language must be loaded BEFORE window fonts/theme and intro.
+    glt::settings::load();
+    const glt::settings::UserSettings boot_cfg = glt::settings::get();
+    (void)glt::i18n::init();
+
     glt::ui::App app;
     g_app = &app;
-    app.startup();
 
     WNDCLASSEXW wc{};
     wc.cbSize = sizeof(wc);
@@ -1201,12 +1276,26 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, LPWSTR, int) {
         return 1;
     }
 
-    RECT wr{0, 0, kDefaultWidth, kDefaultHeight};
+    RECT work_area{};
+    if (!::SystemParametersInfoW(SPI_GETWORKAREA, 0, &work_area, 0)) {
+        work_area = {0, 0, 1280, 1024};
+    }
+    const int avail_w = static_cast<int>(work_area.right - work_area.left);
+    const int avail_h = static_cast<int>(work_area.bottom - work_area.top);
+    int win_w = (std::min)(kDefaultWidth, (std::max)(800, avail_w - 48));
+    int win_h = (std::min)(kDefaultHeight, (std::max)(560, avail_h - 48));
+
+
+    RECT wr{0, 0, win_w, win_h};
     ::AdjustWindowRect(&wr, WS_OVERLAPPEDWINDOW, FALSE);
+    const int outer_w = wr.right - wr.left;
+    const int outer_h = wr.bottom - wr.top;
+    const int pos_x = work_area.left + (std::max)(0, (avail_w - outer_w) / 2);
+    const int pos_y = work_area.top + (std::max)(0, (avail_h - outer_h) / 2);
 
     g_host.hwnd = ::CreateWindowW(kWindowClass, kWindowTitle, WS_OVERLAPPEDWINDOW,
-                                  CW_USEDEFAULT, CW_USEDEFAULT, wr.right - wr.left,
-                                  wr.bottom - wr.top, nullptr, nullptr, inst, nullptr);
+                                  pos_x, pos_y, outer_w, outer_h,
+                                  nullptr, nullptr, inst, nullptr);
     if (!g_host.hwnd) {
         ::MessageBoxW(nullptr, L"Could not create the main window.", kWindowTitle,
                       MB_ICONERROR);
@@ -1254,15 +1343,27 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, LPWSTR, int) {
     io.LogFilename = nullptr;
 
     ImGui::StyleColorsDark();
-    glt::ui::theme::apply();
+    glt::ui::theme::set_accent(boot_cfg.accent);
     ImGui::GetStyle().ScaleAllSizes(static_cast<float>(g_host.dpi) / 96.0f);
 
     ImGui_ImplWin32_Init(g_host.hwnd);
     ImGui_ImplDX11_Init(g_host.device, g_host.context);
+    glt::ui::icon::init(g_host.device); // real app icon (IDI_ICON1) as a texture
 
-    // 3. Frame loop.
+    // 3. Start background initialisation and the intro.
+    //    The window is already visible; startup runs in parallel workers.
+    app.startup_gui_async();
+    const float intro_t0 = std::chrono::duration<float>(
+                               std::chrono::steady_clock::now().time_since_epoch()).count();
+    glt::ui::intro::State intro_state;
+    if (boot_cfg.show_intro) {
+        intro_state.begin(intro_t0, 2.85f);
+    }
+    glt::ui::guide::State guide_state;
+
+    ULONGLONG next_frame_ms = 0;
     bool quit = false;
-    while (!quit && g_host.running && !g_app->exit_requested()) {
+    while (!quit && g_host.running && !app.exit_requested()) {
         MSG msg;
         while (::PeekMessageW(&msg, nullptr, 0U, 0U, PM_REMOVE)) {
             ::TranslateMessage(&msg);
@@ -1273,30 +1374,32 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, LPWSTR, int) {
 
         if (::IsIconic(g_host.hwnd)) {
             g_host.was_minimised = true;
-            ::Sleep(kSleepHiddenMs);
+            ::Sleep(150);
+            next_frame_ms = 0;
             continue;
         }
         if (g_host.was_minimised) {
-            // The swap chain was never resized to 0x0, so it is still valid;
-            // just re-read the client area and rebuild the render target.
             g_host.was_minimised = false;
             g_host.resize_from_client();
-            mark_interaction();
         }
 
-        if (!should_render()) {
-            ::Sleep(static_cast<DWORD>(frame_sleep_ms()));
+        // Settings -> "Play Intro" triggers a live replay on the render thread.
+        if (app.consume_intro_replay()) {
+            const float now_s = std::chrono::duration<float>(
+                                    std::chrono::steady_clock::now().time_since_epoch()).count();
+            intro_state.begin(now_s, 2.4f);
+        }
+
+        const ULONGLONG now_ms = ::GetTickCount64();
+        const bool active_motion = intro_state.active || app.busy() ||
+                                   app.has_pending_prompt() || app.current_toast().active;
+        if (now_ms < next_frame_ms && !g_host.resized && !active_motion) {
+            ::Sleep(8);
             continue;
         }
 
-        // Font atlas follows the window's DPI, so dragging between a 1080p and
-        // a 4K display rebuilds it at the right size.
         const int scale = static_cast<int>(static_cast<float>(g_host.dpi) * 100.0f / 96.0f);
         if (glt::ui::fonts::rebuild(scale) != glt::ui::fonts::Rebuild::Unchanged) {
-            // The DX11 backend builds its font texture lazily inside NewFrame().
-            // These are the public way to force a rebuild after the atlas has
-            // been replaced (a DPI bucket change). The per-texture functions are
-            // internal to the .cpp and are not exported.
             ImGui_ImplDX11_InvalidateDeviceObjects();
             ImGui_ImplDX11_CreateDeviceObjects();
             for (const auto& note : glt::ui::fonts::diagnostics()) {
@@ -1304,29 +1407,44 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, LPWSTR, int) {
             }
         }
 
-        render_frame(app);
+        if (!intro_state.active && !app.has_pending_prompt() &&
+            ImGui::IsKeyPressed(ImGuiKey_F5, false)) {
+            app.refresh_dashboard();
+            app.refresh_host();
+        }
 
-        // Hover is window-level: WM_MOUSELEAVE is what clears it. Re-derived
-        // here because WM_MOUSEMOVE may have arrived between frames.
-        g_host.hovered = ImGui::GetIO().WantCaptureMouse;
+        glt::ui::guide::maybe_start(app, intro_state.active);
+        if (!intro_state.active && !guide_state.active) {
+            app.maybe_auto_update(); // check on launch and install verified updates
+        }
+        render_frame(app, intro_state, guide_state);
 
-        if (!g_host.device || !g_host.swap_chain) break; // device lost mid-frame
+        if (!g_host.device || !g_host.swap_chain) break;
 
-        constexpr float clear[4] = {0.071f, 0.071f, 0.082f, 1.0f}; // #121215
+        const ImVec4 bg = glt::ui::theme::vec(glt::ui::theme::kBgPrimary);
+        const float clear[4] = {bg.x, bg.y, bg.z, 1.0f};
         g_host.context->OMSetRenderTargets(1, &g_host.rtv, nullptr);
         g_host.context->ClearRenderTargetView(g_host.rtv, clear);
         ImGui_ImplDX11_RenderDrawData(ImGui::GetDrawData());
-
-        g_host.swap_chain->Present(1, 0); // vsync
+        g_host.swap_chain->Present(0, 0); // timer-paced presentation
         g_host.resized = false;
 
-        const int sleep = frame_sleep_ms();
-        if (sleep > 0) ::Sleep(static_cast<DWORD>(sleep));
+        // Target ~60fps for animation/interaction, ~30fps idle, slower unfocused.
+        const bool interacting = ImGui::GetIO().WantCaptureMouse ||
+                                 ImGui::IsAnyItemHovered() || ImGui::IsAnyItemActive();
+        ULONGLONG interval = 33;
+        if (intro_state.active || active_motion || interacting) {
+            interval = 16;
+        } else if (!g_host.foreground) {
+            interval = 160;
+        }
+        next_frame_ms = now_ms + interval;
     }
 
     // 4. Teardown, reverse of setup.
     app.shutdown();
 
+    glt::ui::icon::shutdown(); // release the icon SRV while the device is alive
     ImGui_ImplDX11_Shutdown();
     ImGui_ImplWin32_Shutdown();
     ImGui::DestroyContext();

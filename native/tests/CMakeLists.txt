@@ -22,7 +22,8 @@ add_executable(glt_tests
     test_system.cpp
     test_i18n.cpp
     test_update.cpp
-    test_preflight.cpp)
+    test_preflight.cpp
+    test_new_features.cpp)
 
 target_link_libraries(glt_tests PRIVATE glt_core)
 target_include_directories(glt_tests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")

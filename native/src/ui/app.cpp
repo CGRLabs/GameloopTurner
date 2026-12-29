@@ -10,8 +10,10 @@
 #include "glt/core/perf.hpp"
 #include "glt/core/registry.hpp"
 #include "glt/core/report.hpp"
+#include "glt/core/settings.hpp"
 #include "glt/core/strings.hpp"
 #include "glt/core/update.hpp"
+#include "glt/ui/theme.hpp"
 
 #include <algorithm>
 #include <cstdio>
@@ -28,134 +30,277 @@ using glt::i18n::tr;
 
 const char* page_title(Page p) {
     switch (p) {
-        case Page::Dashboard:    return tr("Dashboard");
-        case Page::Keymaps:      return tr("Keymaps");
-        case Page::Performance:  return tr("Performance");
-        case Page::VmPriority:   return tr("VM & Priority");
-        case Page::Network:      return tr("Network & Servers");
-        case Page::Backups:      return tr("Backups");
-        case Page::Logs:         return tr("Logs");
-        case Page::About:        return tr("About");
+        case Page::Dashboard:   return tr("Dashboard");
+        case Page::Keymaps:     return tr("Keymaps");
+        case Page::Performance: return tr("Performance");
+        case Page::VmPriority:  return tr("VM & Priority");
+        case Page::Network:     return tr("Network & Servers");
+        case Page::Backups:     return tr("Backups");
+        case Page::Settings:    return tr("Settings");
+        case Page::Logs:        return tr("Logs");
     }
     return "?";
 }
 
 std::string drift_text(DriftState s) {
-    // The glyph prefix stays source-drawn (it comes from the symbol ranges in
-    // fonts.hpp); only the word is translated. Returned by value because the
-    // translated word no longer lives in static storage.
     switch (s) {
-        case DriftState::NoBaseline: return std::string(tr("No baseline"));
-        case DriftState::Stable:     return "\xE2\x9A\x99 " + std::string(tr("Stable"));
-        case DriftState::Drifted:    return "\xE2\x9A\xA0 " + std::string(tr("Drifted"));
+        case DriftState::NoBaseline: return std::string(tr("Monitor idle"));
+        case DriftState::Stable:     return std::string(tr("Protected"));
+        case DriftState::Drifted:    return std::string(tr("Drifted"));
     }
     return "?";
 }
 
-bool drift_is_warn(DriftState s) { return s != DriftState::Stable; }
+bool drift_is_warn(DriftState s) { return s == DriftState::Drifted; }
+
+namespace {
+
+std::vector<fixes::Key> detect_applied_safe() {
+    try {
+        return fixes::detect_applied();
+    } catch (...) {
+        return {};
+    }
+}
+
+} // namespace
 
 // ── Lifecycle ────────────────────────────────────────────────────────────────
 
-App::App() {
+App::App() : ui_thread_id_(std::this_thread::get_id()) {
+    settings::load();
     host_ = procs::host_resources();
+    drift_ = std::make_unique<drift::DriftMonitor>();
 }
 
 App::~App() { shutdown(); }
 
 void App::startup() {
+    // Lightweight synchronous init for CLI commands (--create-bundle, etc.):
+    // those run synchronously against core and exit, so starting polling or
+    // HTTP update workers here would only add delay and join cost.
     log("GameLoop Tuner started.", log::Level::Info);
-
-    // ── Language ────────────────────────────────────────────────────────────
-    // Persisted choice wins; otherwise follow the Windows UI language. Must
-    // run before any worker exists (i18n.hpp threading contract) and before
-    // the first tr() anywhere in the UI.
     language_ = i18n::init();
     {
         const auto saved = i18n::load_choice();
         language_auto_ = !saved || str::ascii_lower(str::trim(*saved)) == "auto";
     }
-    log("UI language: " + language_ + (language_auto_ ? " (auto)." : " (saved choice)."),
+}
+
+void App::startup_gui_async() {
+    log("GameLoop Tuner started (v" + std::string(report::kVersion) + ").", log::Level::Info);
+    log("GameLoop root: " +
+            (paths::install_root().empty() ? std::string("not found yet")
+                                           : str::to_utf8(paths::install_root())),
         log::Level::Info);
 
-    // ── GameLoop data ─────────────────────────────────────────────────────
-    // Every later step needs Configs.db; when it is missing the dashboard says
-    // why and no drift monitor is started.
-    const std::wstring dbp = paths::appdata_db();
-    if (dbp.empty()) {
-        log("Configs.db not found - is GameLoop installed and launched for this user?",
-            log::Level::Warning);
-        drift_state_ = DriftState::NoBaseline;
-    } else {
-        // Pre-tick the boxes that are already applied, so the UI reflects the
-        // machine's real state instead of an empty slate.
-        const auto applied = fixes::detect_applied();
-        if (!applied.empty()) {
-            std::vector<std::string> names;
-            names.reserve(applied.size());
-            for (fixes::Key k : applied) {
-                names.emplace_back(fixes::key_name(k));
-                applied_.push_back(k);
-            }
-            log("Detected already applied: " + str::join(names, ", "), log::Level::Info);
-        }
-
-        drift_ = std::make_unique<drift::DriftMonitor>();
-        drift_->set_baseline();
-        drift_->start(drift::DriftMonitor::kDefaultIntervalS);
-        drift_state_ = DriftState::Stable;
-    }
-
+    // Parallel independent refreshes (each spawns its own guarded worker).
     refresh_host();
     refresh_dashboard();
     refresh_backups();
+    refresh_guest_dns();
+    refresh_discovered_installs();
+    ensure_first_run_baseline(); // capture the original settings once, quietly
 
-    // ── Update check (silent, worker) ─────────────────────────────────────
-    // One check per launch against the GitHub API (well within its unauthenti-
-    // cated rate limit). Failures log at Info: offline is a normal state, not
-    // an alarm. The result surfaces as an About-card badge, never as a popup.
-    check_update(false);
+    spawn_worker([this] {
+        const auto cfg = settings::get();
 
-    // ── What's new (once per version) ──────────────────────────────────────
-    const std::wstring dbp2 = paths::appdata_db();
-    if (!dbp2.empty()) {
-        const std::wstring ver_path = str::path_join(str::path_parent(dbp2), L"tuner-last-version.txt");
-        std::string last_ver;
-        {
-            std::ifstream vf(ver_path);
-            if (vf) std::getline(vf, last_ver);
+        // Stage 1: discover already-applied fixes (SQLite reads off UI thread).
+        const auto applied = detect_applied_safe();
+        post([this, applied] {
+            applied_ = applied;
+            if (!applied_.empty()) {
+                std::vector<std::string> names;
+                for (fixes::Key k : applied_) names.emplace_back(fixes::key_name(k));
+                log("Detected active fixes: " + str::join(names, ", "), log::Level::Info);
+            }
+        });
+        startup_steps_done_.store(1);
+
+        // Stage 2: drift baseline (can take a moment when Configs.db is busy).
+        if (!paths::appdata_db().empty()) {
+            std::scoped_lock op_lock(drift_op_mutex_);
+            drift_->set_baseline();
+            drift_->set_interval_s(cfg.drift_interval_s);
+            if (cfg.drift_watch && !shutting_down_.load()) {
+                drift_->start(cfg.drift_interval_s);
+                post([this] { drift_state_ = DriftState::Stable; });
+            } else {
+                post([this] { drift_state_ = DriftState::NoBaseline; });
+            }
+        } else {
+            post([this] {
+                log("Configs.db not found. If GameLoop is installed in a custom location "
+                    "or under another profile, choose it in Settings -> GameLoop Locations.",
+                    log::Level::Warning);
+                drift_state_ = DriftState::NoBaseline;
+            });
         }
-        if (last_ver != report::kVersion) {
-            log("Welcome to GameLoop Tuner v" + std::string(report::kVersion) + ".", log::Level::Info);
-            log("New: Network & Servers tab (guest connections, game server ping, DNS "
-                "override, high-ping help). Dashboard now shows CODM live settings. "
-                "Help tooltips (?) added across pages.",
-                log::Level::Info);
-            char welcome[64];
-            std::snprintf(welcome, sizeof(welcome), tr("Welcome to v%s"),
-                          report::kVersion);
-            toast(welcome, log::Level::Success);
-            std::ofstream vf(ver_path, std::ios::trunc);
-            if (vf) vf << report::kVersion;
+        startup_steps_done_.store(2);
+
+        if (cfg.auto_update_check) {
+            post([this] { check_update(false); });
         }
-    }
+
+        // Re-detect drift once dashboard refresh finishes so the UI doesn't
+        // show "Monitor idle" while baseline was actually captured.
+        post([this] {
+            const auto cfg_now = settings::get();
+            if (cfg_now.drift_watch && drift_ && !paths::appdata_db().empty()) {
+                drift_state_ = DriftState::Stable;
+            }
+            startup_steps_done_.store(4);
+            startup_finished_.store(true);
+        });
+    });
+}
+
+void App::apply_drift_settings() {
+    const auto cfg = settings::get();
+    spawn_worker([this, cfg] {
+        std::scoped_lock op_lock(drift_op_mutex_);
+        if (!drift_ || shutting_down_.load()) return;
+        drift_->stop();
+        if (cfg.drift_watch) {
+            drift_->set_baseline();
+            const int iv = settings::get().drift_interval_s;
+            drift_->set_interval_s(iv);
+            if (!shutting_down_.load()) drift_->start(iv);
+            post([this] {
+                if (!shutting_down_.load()) drift_state_ = DriftState::Stable;
+            });
+        } else {
+            post([this] {
+                if (!shutting_down_.load()) drift_state_ = DriftState::NoBaseline;
+            });
+        }
+    });
 }
 
 void App::shutdown() {
-    if (drift_) {
-        drift_->stop();
-        drift_.reset();
+    if (shutdown_done_) return;
+    shutdown_done_ = true;
+    shutting_down_.store(true);
+
+    {
+        std::scoped_lock op_lock(drift_op_mutex_);
+        if (drift_) drift_->stop(); // condition-variable wake -> fast
     }
-    // jthread's destructor joins, so a still-running apply cannot outlive App
-    // and touch freed state.
+
+    for (auto& slot : workers_) {
+        if (slot.thread.joinable()) slot.thread.join();
+    }
     workers_.clear();
+
+    drift_.reset();
+
+    std::deque<std::function<void()>> dropped;
+    {
+        std::scoped_lock lock(queue_mutex_);
+        dropped.swap(queue_);
+    }
 }
 
-// ── Language ────────────────────────────────────────────────────────────────
+// ── Settings ─────────────────────────────────────────────────────────────────
+
+void App::save_app_settings(const settings::UserSettings& s, bool rescan_paths) {
+    const auto old = settings::get();
+    if (!settings::save(s)) {
+        log("Failed to save settings.json (check folder permissions).", log::Level::Error);
+        toast("Could not save settings", log::Level::Error);
+        return;
+    }
+
+    theme::set_accent(s.accent);
+    if (old.drift_watch != s.drift_watch || old.drift_interval_s != s.drift_interval_s) {
+        apply_drift_settings();
+    }
+
+    if (rescan_paths) {
+        reload_locations();
+    } else {
+        refresh_dashboard();
+    }
+}
+
+void App::reset_app_settings() {
+    const auto defaults = settings::reset_defaults();
+    theme::set_accent(defaults.accent);
+    paths::invalidate_cache();
+    apply_drift_settings();
+    reload_locations();
+    toast("Settings reset to defaults.", log::Level::Success);
+}
+
+void App::reload_locations() {
+    paths::invalidate_cache();
+    if (!drift_) return;
+
+    log_group("Re-scanning GameLoop locations");
+    spawn_worker([this] {
+        {
+            std::scoped_lock op_lock(drift_op_mutex_);
+            if (drift_) drift_->stop();
+        }
+        const std::wstring root = paths::install_root();
+        const std::wstring db = paths::appdata_db();
+        const auto applied = detect_applied_safe();
+
+        if (drift_ && !db.empty()) {
+            drift_->set_baseline();
+        }
+
+        post([this, root, db, applied] {
+            applied_ = applied;
+            const auto cfg = settings::get();
+            if (cfg.drift_watch && !db.empty() && drift_) {
+                std::scoped_lock op_lock(drift_op_mutex_);
+                drift_->set_interval_s(cfg.drift_interval_s);
+                drift_->start(cfg.drift_interval_s);
+                drift_state_ = DriftState::Stable;
+            } else {
+                drift_state_ = DriftState::NoBaseline;
+            }
+
+            log("Install root: " + (root.empty() ? std::string("not found") : str::to_utf8(root)),
+                root.empty() ? log::Level::Warning : log::Level::Info);
+            log("Configs.db: " + (db.empty() ? std::string("not found") : str::to_utf8(db)),
+                db.empty() ? log::Level::Warning : log::Level::Info);
+
+            refresh_host();
+            refresh_dashboard();
+            refresh_backups();
+            refresh_guest_dns();
+            refresh_discovered_installs();
+            ensure_first_run_baseline(); // retry if GameLoop was missing on first launch
+            toast("Locations re-scanned.", root.empty() || db.empty() ? log::Level::Warning
+                                                                     : log::Level::Success);
+        });
+    });
+}
+
+void App::refresh_discovered_installs() {
+    spawn_worker([this] {
+        auto roots = paths::discover_install_roots();
+        post([this, roots = std::move(roots)]() mutable {
+            discovered_installs_ = std::move(roots);
+        });
+    });
+}
+
+void App::set_dry_run(bool v) {
+    auto cfg = settings::get();
+    cfg.dry_run = v;
+    if (!settings::save(cfg)) {
+        log("Could not save dry-run preference.", log::Level::Warning);
+    }
+}
+
+// ── Language ─────────────────────────────────────────────────────────────────
 
 void App::choose_language(std::string_view code) {
     const std::string c = str::ascii_lower(str::trim(code));
 
-    // Empty or "auto": clear the pin and follow the Windows UI language again.
     if (c.empty() || c == "auto") {
         language_auto_ = true;
         i18n::save_choice("auto");
@@ -178,20 +323,62 @@ void App::choose_language(std::string_view code) {
         log::Level::Warning);
 }
 
-// ── Thread-safe UI queue ─────────────────────────────────────────────────────
+// ── Worker tracking & UI queue ───────────────────────────────────────────────
+
+void App::spawn_worker(std::function<void()> fn) {
+    auto done = std::make_shared<std::atomic<bool>>(false);
+    std::thread t([this, fn = std::move(fn), done]() mutable {
+        struct DoneGuard {
+            std::shared_ptr<std::atomic<bool>> flag;
+            ~DoneGuard() { flag->store(true); }
+        } guard{done};
+
+        try {
+            fn();
+        } catch (const std::exception& e) {
+            const std::string msg = e.what();
+            glt::log::error("worker exception: " + msg);
+            post([this, msg] {
+                if (!shutting_down_.load()) {
+                    log("Background task error: " + msg, log::Level::Error);
+                    busy_.store(false);
+                }
+            });
+        } catch (...) {
+            glt::log::error("worker exception: unknown");
+            post([this] {
+                if (!shutting_down_.load()) {
+                    log("Background task failed unexpectedly.", log::Level::Error);
+                    busy_.store(false);
+                }
+            });
+        }
+    });
+
+    workers_.push_back(WorkerSlot{std::move(t), std::move(done)});
+}
+
+void App::reap_workers() {
+    for (auto it = workers_.begin(); it != workers_.end();) {
+        if (it->done && it->done->load(std::memory_order_acquire)) {
+            if (it->thread.joinable()) it->thread.join();
+            it = workers_.erase(it);
+        } else {
+            ++it;
+        }
+    }
+}
 
 void App::post(std::function<void()> fn) {
+    if (!fn || shutting_down_.load()) return;
     std::scoped_lock lock(queue_mutex_);
-    // Bound the queue: a frozen UI plus a chatty worker is a slow leak, and the
-    // oldest messages are the least interesting once the user returns.
     if (queue_.size() >= 4096) queue_.pop_front();
     queue_.push_back(std::move(fn));
 }
 
 void App::drain() {
-    // Swap the queue out under the lock, then run it unlocked — a callback is
-    // free to post() more work (a nested prompt answer, for example) without
-    // deadlocking against ourselves.
+    if (on_ui_thread()) reap_workers();
+
     std::deque<std::function<void()>> batch;
     {
         std::scoped_lock lock(queue_mutex_);
@@ -203,7 +390,6 @@ void App::drain() {
         try {
             fn();
         } catch (const std::exception& e) {
-            // A failed UI callback must not take down the render loop.
             log(std::string("ui callback error: ") + e.what(), log::Level::Error);
         }
     }
@@ -212,10 +398,6 @@ void App::drain() {
 // ── Logging ──────────────────────────────────────────────────────────────────
 
 void App::log(std::string msg, log::Level level) {
-    // Write to the file BEFORE consuming `msg` into the ring. std::move leaves
-    // the source in a valid-but-unspecified state that is empty for every
-    // standard string type, so doing it the other way round writes a blank
-    // line to tuner.log for every message the UI ever shows.
     glt::log::write(level, msg);
 
     std::scoped_lock lock(log_mutex_);
@@ -242,31 +424,39 @@ void App::clear_log() {
     glt::log::clear_mem();
 }
 
+std::vector<LogEntry> App::log_snapshot() const {
+    std::scoped_lock lock(log_mutex_);
+    return log_entries_;
+}
+
+std::size_t App::log_count() const {
+    std::scoped_lock lock(log_mutex_);
+    return log_entries_.size();
+}
+
 // ── Navigation ───────────────────────────────────────────────────────────────
 
 void App::show_page(Page p) {
+    if (p == Page::VmPriority) p = Page::Performance;
     page_ = p;
-    if (p == Page::Dashboard || p == Page::Performance || p == Page::VmPriority ||
-        p == Page::Keymaps) {
+    if (p == Page::Dashboard || p == Page::Performance || p == Page::Keymaps) {
         refresh_dashboard();
     }
     if (p == Page::Backups) refresh_backups();
-    if (p == Page::Network) refresh_network();
+    if (p == Page::Network) {
+        if (network_.last_refresh.time_since_epoch().count() == 0) refresh_network();
+        refresh_guest_dns();
+    }
 }
 
 // ── Pending queue ────────────────────────────────────────────────────────────
 
 void App::toggle_pending(fixes::Key k, bool on) {
     const auto pit = std::find(pending_.begin(), pending_.end(), k);
-    const auto ait = std::find(applied_.begin(), applied_.end(), k);
     if (on) {
         if (pit == pending_.end()) pending_.push_back(k);
-        // If it was previously applied, un-mark it as applied (user is
-        // re-queuing it for a fresh apply).
-        if (ait != applied_.end()) applied_.erase(ait);
-    } else {
-        if (pit != pending_.end()) pending_.erase(pit);
-        if (ait != applied_.end()) applied_.erase(ait);
+    } else if (pit != pending_.end()) {
+        pending_.erase(pit);
     }
 }
 
@@ -285,13 +475,18 @@ void App::clear_pending() {
     pending_.clear();
     alloc_pending_ = false;
     clarity_pending_ = false;
+    log("Queued changes cleared.", log::Level::Info);
 }
 
-bool App::is_pending(fixes::Key k) const {
-    if (std::find(pending_.begin(), pending_.end(), k) != pending_.end()) return true;
-    if (std::find(applied_.begin(), applied_.end(), k) != applied_.end()) return true;
-    return false;
+bool App::is_queued(fixes::Key k) const {
+    return std::find(pending_.begin(), pending_.end(), k) != pending_.end();
 }
+
+bool App::is_applied(fixes::Key k) const {
+    return std::find(applied_.begin(), applied_.end(), k) != applied_.end();
+}
+
+bool App::is_pending(fixes::Key k) const { return is_queued(k); }
 
 int App::pending_count() const {
     int n = static_cast<int>(pending_.size());
@@ -311,9 +506,6 @@ int App::recommended_mem_gb() const {
 }
 
 int App::max_cores() const {
-    // The evidence-backed ceiling, not "host threads - 1". A current value
-    // above it stays selectable so the slider can still show (and re-apply)
-    // an allocation GameLoop already has.
     int c = std::max(2, perf::recommend_vm(host_.physical_cores, host_.cores,
                                           host_.mem_gb).max_cores);
     if (dash_.alloc.cpu_cores && *dash_.alloc.cpu_cores > c) {
@@ -332,21 +524,30 @@ int App::max_mem_gb() const {
 }
 
 void App::refresh_host() {
-    post([this] { host_ = procs::host_resources(); });
+    spawn_worker([this] {
+        const auto h = procs::host_resources();
+        post([this, h] {
+            host_ = h;
+        });
+    });
 }
 
 // ── Dashboard ────────────────────────────────────────────────────────────────
 
 void App::refresh_dashboard() {
-    // The gather runs on a worker, NOT on the render thread. It used to be
-    // posted directly, which meant process enumeration, the SQLite queries and
-    // the registry reads all executed inside drain() — on the render thread —
-    // stalling every frame for the duration (~1 s). That is what made clicking
-    // the taskbar icon or switching pages feel like a freeze.
-    workers_.emplace_back([this] {
-        Dashboard d;
+    // UI-thread-only coalescing: rapid page switches never stack concurrent
+    // SQLite gathers, and a newer request during a gather queues one follow-up.
+    if (dash_refreshing_) {
+        dash_refresh_again_ = true;
+        return;
+    }
+    dash_refreshing_ = true;
 
-        d.procs = procs::list_gameloop();
+    spawn_worker([this] {
+        Dashboard d;
+        // Engine processes only: GameLoopService is an always-on background
+        // daemon shown in its own card, not a running emulator.
+        d.procs = procs::running(true);
         d.service = procs::service_status();
         d.alloc = reg::perf_allocation();
         d.install_root = paths::install_root();
@@ -362,11 +563,7 @@ void App::refresh_dashboard() {
                 d.lastmodeid = dr.lastmodeid;
                 d.mode145_solution = dr.mode145_solution;
                 d.recentlyused = dr.recentlyused;
-                if (d.lastmodeid) {
-                    for (const auto& m : keymaps::modes(con, paths::kPkg)) {
-                        if (m.mode == *d.lastmodeid) d.active_solution = m.last_solution_id;
-                    }
-                }
+                d.active_solution = dr.active_solution;
                 d.solutions = keymaps::solutions(con, paths::kPkg);
                 d.jump_tags = keymaps::jump_tags(con, paths::kPkg);
                 d.jump_tex_ids = keymaps::jump_tex_ids(
@@ -376,124 +573,322 @@ void App::refresh_dashboard() {
 
                 d.local_user_config = perf::local_user_config_raw(con, paths::kPkg);
                 d.host_config = perf::host_config_raw(con, paths::kPkg);
-
-                if (auto smk = keymaps::read_smk(con, paths::kPkg)) {
-                    d.tex_10004 = smk->find("id=\"10004\"") != std::string::npos;
-                    d.tex_10046 = smk->find("id=\"10046\"") != std::string::npos;
-                }
             } catch (const db::Error& e) {
                 d.db_error = e.what();
             }
         }
 
-        // The smk.conf lock is the durable part of the auto-switch fix, so it
-        // is part of the dashboard snapshot rather than a per-page read.
         const std::wstring smk_path = paths::smk_conf();
         d.smk_readonly = !smk_path.empty() && str::is_readonly(smk_path);
 
-        // Install-shape verdict: cheap, read-only, and what turns a GameLoop
-        // schema change into a visible status instead of silent no-op fixes.
+        // ── Smart protection verdict ───────────────────────────────────────
+        // Mirrors fixes::detect_applied(): every active-mode solution flat,
+        // active solution pinned with 0 rules, no active-mode jump triggers in
+        // smk.conf, and smk.conf read-only. The ano_tmp cache is regenerated
+        // by GameLoop at will and is NOT part of the verdict (the read-only
+        // lock is the durable kill-switch).
+        bool active_all_flat = false;
+        bool pin_ok = false;
+        {
+            const std::string lm = d.lastmodeid.value_or("");
+            bool saw = false;
+            bool all_flat = true;
+            for (const auto& s : d.solutions) {
+                if (s.mode != lm) continue;
+                saw = true;
+                if (s.rule_count != 0) all_flat = false;
+                if (s.rule_count == 0 && d.active_solution && s.sol == *d.active_solution) {
+                    pin_ok = true;
+                }
+            }
+            active_all_flat = saw && all_flat;
+        }
+        bool triggers_clean = false;
+        if (!smk_path.empty()) {
+            std::string smk_text;
+            if (str::read_file(smk_path, smk_text)) {
+                const auto present = keymaps::tex_ids_in_text(smk_text);
+                std::vector<int> watch = d.jump_tex_ids; // active-mode jump list
+                if (watch.empty()) watch = {10004, 10046, 30004, 30046};
+                triggers_clean = true;
+                for (int id : watch) {
+                    if (std::find(present.begin(), present.end(), id) != present.end()) {
+                        triggers_clean = false;
+                        break;
+                    }
+                }
+            }
+        }
+        bool ano_clean = true;
+        if (const std::wstring ano = paths::ano_tmp_dir(); !ano.empty()) {
+            for (const auto* pat : {L"ob_*.zip", L"config2.dat.*", L"cache_crc.dat", L"cache_md5.dat"}) {
+                if (!str::glob(ano, pat).empty()) {
+                    ano_clean = false;
+                    break;
+                }
+            }
+        }
+        d.smk_triggers_clean = triggers_clean;
+        d.ano_tmp_clean = ano_clean;
+        d.keymap_protected = active_all_flat && pin_ok && triggers_clean && d.smk_readonly;
+
         d.preflight = preflight::run();
 
-        // Assign on the render thread — dash_ is read every frame by every page.
-        post([this, d = std::move(d)]() mutable { dash_ = std::move(d); });
+        post([this, d = std::move(d)]() mutable {
+            dash_ = std::move(d);
+            dash_refreshing_ = false;
+            if (dash_refresh_again_) {
+                dash_refresh_again_ = false;
+                refresh_dashboard();
+            }
+        });
+    });
+}
+
+// ── Network / DNS ────────────────────────────────────────────────────────────
+
+void App::refresh_network() {
+    if (network_.busy) return;
+    network_.busy = true;
+    network_.error.clear();
+    spawn_worker([this] {
+        std::string err;
+        auto conns = glt::core::netinfo::capture(&err);
+
+        // Prioritise game-server / Tencent endpoints and cap ping work so a
+        // large socket table cannot turn one Refresh into a 30-second scan.
+        std::vector<std::string> seen;
+        int pings = 0;
+        auto prio_ping = [&](const auto& c) {
+            if (c.remote_ip.empty() || c.remote_ip == "0.0.0.0" ||
+                c.remote_ip.rfind("127.", 0) == 0 || pings >= 14) return;
+            if (c.state == "LISTEN") return;
+            for (const auto& s : seen) if (s == c.remote_ip) return;
+            seen.push_back(c.remote_ip);
+            ++pings;
+            const int ms = glt::core::netinfo::ping_ms(c.remote_ip);
+            for (auto& c2 : conns) {
+                if (c2.remote_ip == c.remote_ip) {
+                    c2.ping_ms = ms;
+                    c2.reachable = (ms >= 0);
+                }
+            }
+        };
+        for (const auto& c : conns) if (c.role == "Game server") prio_ping(c);
+        for (const auto& c : conns) prio_ping(c);
+
+        const bool wifi = glt::core::netinfo::is_wifi();
+        (void)wifi; // is_wifi() is cached natively and cheap for pages to query.
+
+        post([this, conns = std::move(conns), err]() mutable {
+            network_.conns = std::move(conns);
+            network_.error = err;
+            network_.busy = false;
+            network_.last_refresh = std::chrono::steady_clock::now();
+            if (!err.empty()) {
+                log("Network capture: " + err, log::Level::Warning);
+            } else {
+                log("Network refresh complete: " + std::to_string(network_.conns.size()) +
+                        " guest connections captured.",
+                    log::Level::Info);
+            }
+        });
+    });
+}
+
+void App::flush_dns_async() {
+    if (network_.busy) return;
+    network_.busy = true;
+    spawn_worker([this] {
+        const std::string out = glt::core::netinfo::flush_dns();
+        post([this, out] {
+            network_.busy = false;
+            log_group("Flush Windows DNS");
+            std::istringstream iss(out);
+            std::string line;
+            int shown = 0;
+            while (std::getline(iss, line) && shown < 6) {
+                line = std::string(str::trim(line));
+                if (!line.empty()) {
+                    log(line, log::Level::Info);
+                    ++shown;
+                }
+            }
+            const bool ok = out.find("Could not") == std::string::npos &&
+                            out.find("Failed") == std::string::npos &&
+                            out.find("timed out") == std::string::npos;
+            toast(ok ? "Windows DNS cache flushed." : "DNS flush reported a problem",
+                  ok ? log::Level::Success : log::Level::Warning);
+        });
+    });
+}
+
+void App::apply_guest_dns(std::string dns1, std::string dns2) {
+    if (busy()) return;
+    busy_.store(true);
+    log_group("Guest DNS update");
+    spawn_worker([this, dns1 = std::move(dns1), dns2 = std::move(dns2)]() mutable {
+        try {
+            const auto notes = glt::core::netinfo::set_guest_dns(dns1, dns2);
+            const auto cur = glt::core::netinfo::read_guest_dns();
+            post([this, notes, cur] {
+                log_many(notes, log::Level::Success);
+                guest_dns_ = cur;
+                busy_.store(false);
+                toast("Guest DNS updated. Restart GameLoop to apply.", log::Level::Success);
+            });
+        } catch (const std::exception& e) {
+            const std::string what = e.what();
+            post([this, what] {
+                log("Guest DNS update failed: " + what, log::Level::Error);
+                busy_.store(false);
+                toast("DNS update failed — check details in Logs", log::Level::Error);
+            });
+        }
+    });
+}
+
+void App::refresh_guest_dns() {
+    spawn_worker([this] {
+        const auto cur = glt::core::netinfo::read_guest_dns();
+        post([this, cur] { guest_dns_ = cur; });
     });
 }
 
 // ── Backups ──────────────────────────────────────────────────────────────────
 
 void App::refresh_backups() {
-    // Directory enumeration off the render thread, same reason as above.
-    workers_.emplace_back([this] {
+    if (backups_refreshing_) return;
+    backups_refreshing_ = true;
+    spawn_worker([this] {
         auto list = backups::list_backups(paths::appdata_db());
-        post([this, list = std::move(list)]() mutable { backups_ = std::move(list); });
+        post([this, list = std::move(list)]() mutable {
+            backups_ = std::move(list);
+            backups_refreshing_ = false;
+        });
     });
 }
 
-void App::refresh_network() {
-    if (network_.busy) return;
-    network_.busy = true;
-    network_.error.clear();
-    workers_.emplace_back([this] {
-        auto conns = glt::core::netinfo::capture();
-        // Measure ping for each unique remote IP.
-        std::vector<std::string> seen;
-        for (auto& c : conns) {
-            if (c.remote_ip.empty() || c.remote_ip == "0.0.0.0" ||
-                c.remote_ip == "127.0.0.1") continue;
-            bool done = false;
-            for (const auto& s : seen) if (s == c.remote_ip) { done = true; break; }
-            if (done) continue;
-            seen.push_back(c.remote_ip);
-            c.ping_ms = glt::core::netinfo::ping_ms(c.remote_ip);
-            c.reachable = c.ping_ms >= 0;
-            // Propagate ping to other conns with same IP.
-            for (auto& c2 : conns) {
-                if (c2.remote_ip == c.remote_ip) {
-                    c2.ping_ms = c.ping_ms;
-                    c2.reachable = c.reachable;
+void App::create_quick_backup() {
+    if (busy()) return;
+    busy_.store(true);
+    log_group("Quick backup");
+
+    spawn_worker([this] {
+        std::vector<std::string> notes;
+        bool any_ok = false;
+        bool any_err = false;
+
+        const std::wstring dbp = paths::appdata_db();
+        if (dbp.empty()) {
+            notes.push_back("Configs.db not found — database backup skipped.");
+            any_err = true;
+        } else {
+            try {
+                const std::wstring dst = db::backup(dbp);
+                if (dst.empty()) {
+                    notes.push_back("Configs.db backup failed.");
+                    any_err = true;
+                } else {
+                    notes.push_back("Configs.db backed up: " + str::to_utf8(dst));
+                    any_ok = true;
                 }
+            } catch (const std::exception& e) {
+                notes.push_back(std::string("Configs.db backup failed: ") + e.what());
+                any_err = true;
             }
         }
-        post([this, conns = std::move(conns)] {
-            network_.conns = std::move(conns);
-            network_.busy = false;
-            network_.last_refresh = std::chrono::steady_clock::now();
-            log("Network refresh complete: " + std::to_string(network_.conns.size()) +
-                    " connections captured.", log::Level::Info);
+
+        const std::wstring smk = paths::smk_conf();
+        if (!smk.empty()) {
+            const std::wstring dst = smk + L".bak-" + str::timestamp_compact_w();
+            if (str::copy_file(smk, dst)) {
+                str::set_readonly(dst, false); // keep .bak easy to manage/delete
+                notes.push_back("smk.conf backed up: " + str::to_utf8(dst));
+                any_ok = true;
+            } else {
+                notes.push_back("smk.conf backup failed (file copy error).");
+                any_err = true;
+            }
+        }
+
+        post([this, notes, any_ok, any_err] {
+            log_many(notes, any_err ? log::Level::Warning : log::Level::Success);
+            refresh_backups();
+            toast(any_ok ? "Backup created." : "Backup failed — see Logs",
+                  any_ok ? (any_err ? log::Level::Warning : log::Level::Success)
+                         : log::Level::Error);
+            busy_.store(false);
         });
     });
 }
 
 void App::restore_backup(std::size_t index) {
-    if (index >= backups_.size()) return;
+    if (index >= backups_.size() || busy()) return;
 
     const auto item = backups_[index];
-
-    {
-        char prompt[320];
-        std::snprintf(prompt, sizeof(prompt),
-                      tr("Restore %s?\n\nGameLoop must be closed first. The current "
-                         "file is overwritten."),
-                      str::to_utf8(item.filename).c_str());
-        ask(prompt,
+    char prompt[320];
+    std::snprintf(prompt, sizeof(prompt),
+                  tr("Restore %s?\n\nGameLoop will be closed first. A safety snapshot of "
+                     "the current file is saved before restoring."),
+                  str::to_utf8(item.filename).c_str());
+    ask(prompt,
         [this, item](bool yes) {
             if (!yes) {
-                log("Restore cancelled.", log::Level::Warning);
+                log("Restore cancelled.", log::Level::Info);
                 return;
             }
             busy_.store(true);
             log_group("Restore " + str::to_utf8(item.filename));
 
-            workers_.emplace_back([this, item] {
-                // Close first. Copying Configs.db while the emulator holds a
-                // 1.3 MB WAL open produces a database that is neither the
-                // backup nor the current state.
+            spawn_worker([this, item] {
                 if (!procs::running().empty()) {
                     procs::CloseOptions opts;
                     opts.force = true;
                     const auto res = procs::close_gameloop(opts);
                     if (!res.ok) {
-                        post([this] {
-                            log("Restore aborted - GameLoop is still running.",
+                        post([this, notes = res.notes] {
+                            log_many(notes, log::Level::Warning);
+                            log("Restore aborted — GameLoop is still running.",
                                 log::Level::Error);
+                            toast("Restore aborted: GameLoop still running", log::Level::Error);
                             busy_.store(false);
                         });
                         return;
                     }
                 }
 
-                const std::wstring target = item.kind == "smk" ? paths::smk_conf()
-                                                               : paths::appdata_db();
-                const auto restore = item.kind == "smk" ? &backups::restore_smk
-                                                        : &backups::restore_db;
-                const std::string msg = item.kind == "smk" ? "smk.conf" : "Configs.db";
+                // Backup names are "<target>.bak-<stamp>": the original target
+                // path is exact even when the live file is missing or custom.
+                std::wstring target = item.kind == "smk" ? paths::smk_conf()
+                                                        : paths::appdata_db();
+                if (target.empty()) {
+                    const auto bakpos = item.path.rfind(L".bak-");
+                    if (bakpos != std::wstring::npos) target = item.path.substr(0, bakpos);
+                }
 
+                const auto fn = item.kind == "smk" ? &backups::restore_smk
+                                                   : &backups::restore_db;
                 try {
-                    const auto res = restore(target, item.path);
-                    post([this, res, msg] {
-                        log_many(res, log::Level::Success);
-                        log("Restored " + msg + ". Relaunch GameLoop.", log::Level::Success);
+                    const auto res = fn(target, item.path);
+                    bool ok = true;
+                    for (const auto& line : res) {
+                        if (line.find("restore failed") != std::string::npos) ok = false;
+                    }
+                    if (ok && drift_) drift_->set_baseline();
+
+                    post([this, res, ok] {
+                        for (const auto& l : res) {
+                            const bool bad = l.find("restore failed") != std::string::npos;
+                            log(l, bad ? log::Level::Error : log::Level::Success);
+                        }
+                        if (ok) {
+                            drift_state_ = DriftState::Stable;
+                            log("Restore verified. Relaunch GameLoop to load it.", log::Level::Success);
+                            toast("Backup restored. Relaunch GameLoop.", log::Level::Success);
+                        } else {
+                            toast("Restore did not complete — see Logs", log::Level::Error);
+                        }
                         refresh_backups();
                         refresh_dashboard();
                         busy_.store(false);
@@ -502,22 +897,207 @@ void App::restore_backup(std::size_t index) {
                     const std::string what = e.what();
                     post([this, what] {
                         log("Restore failed: " + what, log::Level::Error);
+                        toast("Restore failed", log::Level::Error);
                         busy_.store(false);
                     });
                 }
             });
         });
+}
+
+// ── First-run restore point ──────────────────────────────────────────────────
+
+std::wstring App::baseline_path() {
+    const std::wstring dir = settings::config_dir();
+    return dir.empty() ? std::wstring{} : str::path_join(dir, L"baseline.gltbak");
+}
+
+void App::ensure_first_run_baseline() {
+    if (busy()) return;
+    auto cfg = settings::get();
+    const std::wstring bp = baseline_path();
+
+    if (cfg.baseline_done) {
+        // Refresh the displayed creation time from the bundle (read-only).
+        if (!bp.empty() && str::file_exists(bp)) {
+            baseline_ready_ = true;
+            if (baseline_created_.empty()) {
+                try {
+                    if (auto b = bundle::read_bundle(bp)) baseline_created_ = b->created;
+                } catch (...) {}
+            }
+        }
+        return;
     }
+    if (paths::appdata_db().empty()) return; // retry once GameLoop is found
+
+    busy_.store(true);
+    log_group("First-run restore point");
+    spawn_worker([this] {
+        std::vector<std::string> notes;
+        bool ok = false;
+        std::string created;
+        try {
+            // 1. Native quick backups (Configs.db + smk.conf) — these appear in
+            //    the Backups page and work with its per-file Restore buttons.
+            const std::wstring dbp = paths::appdata_db();
+            if (!dbp.empty()) {
+                const std::wstring dst = db::backup(dbp);
+                if (!dst.empty()) {
+                    notes.push_back("First-run Configs.db backup: " + str::to_utf8(dst));
+                    ok = true;
+                }
+            }
+            const std::wstring smk = paths::smk_conf();
+            if (!smk.empty()) {
+                const std::wstring dst = smk + L".bak-" + str::timestamp_compact_w();
+                if (str::copy_file(smk, dst)) {
+                    (void)str::set_readonly(dst, false); // keep the .bak manageable
+                    notes.push_back("First-run smk.conf backup: " + str::to_utf8(dst));
+                    ok = true;
+                }
+            }
+
+            // 2. Full baseline bundle (DB rows + smk.conf + registry) — this is
+            //    what "Restore original settings" applies in one step.
+            const std::wstring bp = baseline_path();
+            if (!bp.empty()) {
+                auto b = bundle::capture_bundle("First-run baseline - original settings");
+                created = b.created;
+                if (bundle::write_bundle(bp, b)) {
+                    notes.push_back("First-run baseline bundle: " + str::to_utf8(bp));
+                    ok = true;
+                }
+            }
+        } catch (const std::exception& e) {
+            notes.push_back(std::string("First-run restore point error: ") + e.what());
+        }
+
+        post([this, notes, ok, created] {
+            log_many(notes, ok ? log::Level::Success : log::Level::Warning);
+            if (ok) {
+                auto s = settings::get();
+                s.baseline_done = true;
+                if (settings::save(s)) {
+                    baseline_ready_ = true;
+                    baseline_created_ = created;
+                    toast("Restore point saved - you can always go back.", log::Level::Success);
+                } else {
+                    log("Could not record baseline_done in settings.json", log::Level::Warning);
+                }
+            } else {
+                log("First-run restore point could not be created - see Logs.",
+                    log::Level::Warning);
+            }
+            refresh_backups();
+            busy_.store(false);
+        });
+    });
+}
+
+void App::restore_baseline() {
+    if (busy()) return;
+
+    const std::wstring bp = baseline_path();
+    if (bp.empty() || !str::file_exists(bp)) {
+        log("Restore original settings: no baseline.gltbak found.", log::Level::Warning);
+        toast("No first-run restore point found on this PC.", log::Level::Warning);
+        return;
+    }
+
+    Prompt p;
+    p.title = "Restore original settings?";
+    p.body =
+        "GameLoop will be closed first. Your settings go back to the snapshot "
+        "saved when the tuner first opened on this PC.\n\n"
+        "A safety copy of the current settings is made before anything is "
+        "written. Relaunch GameLoop afterwards so it loads the restored settings.";
+    p.restores = {
+        "Keymap layout, smart rules and scene triggers (Configs.db)",
+        "Keymap template file smk.conf (its read-only lock is cleared)",
+        "VM CPU cores and RAM allocation (GameLoop registry)",
+        "Render clarity, low-latency and frame-gen settings",
+    };
+    p.not_covered = {
+        "Guest DNS in androws.conf is NOT restored - set it back on the Network page "
+        "(its previous value was saved as androws.conf.bak-...)",
+        "Files moved into ano_tmp quarantine are NOT moved back (GameLoop recreates that cache)",
+        "Process priorities and the Windows DNS cache are temporary - nothing to undo",
+        "GameLoop updates, in-game settings and game progress are never touched",
+    };
+    p.confirm_label = "Restore original settings";
+    p.cancel_label = "Cancel";
+
+    ask_detailed(std::move(p), [this, bp](bool yes) {
+        if (!yes) {
+            log("Restore original settings cancelled.", log::Level::Info);
+            return;
+        }
+        busy_.store(true);
+        log_group("Restore original settings");
+
+        spawn_worker([this, bp] {
+            try {
+                if (!procs::running().empty()) {
+                    procs::CloseOptions co;
+                    co.force = true;
+                    const auto res = procs::close_gameloop(co);
+                    if (!res.ok) {
+                        post([this, notes = res.notes] {
+                            log_many(notes, log::Level::Warning);
+                            log("Restore aborted: GameLoop is still running.", log::Level::Error);
+                            toast("Restore aborted - close GameLoop first", log::Level::Error);
+                            busy_.store(false);
+                        });
+                        return;
+                    }
+                }
+                auto b = bundle::read_bundle(bp);
+                if (!b) {
+                    post([this] {
+                        log("Restore failed: baseline.gltbak is missing or corrupt.",
+                            log::Level::Error);
+                        toast("Restore failed - baseline unreadable", log::Level::Error);
+                        busy_.store(false);
+                    });
+                    return;
+                }
+                auto notes = bundle::apply_bundle(*b, bundle::ApplyOptions{true, true, true}, false);
+                post([this, notes = std::move(notes)] {
+                    log_many(notes, log::Level::Success);
+                    {
+                        std::scoped_lock op_lock(drift_op_mutex_);
+                        if (drift_) drift_->set_baseline();
+                    }
+                    drift_state_ = DriftState::Stable;
+                    clear_pending();
+                    log("Original settings restored. Relaunch GameLoop.", log::Level::Success);
+                    toast("Original settings restored - relaunch GameLoop.", log::Level::Success);
+                    refresh_backups();
+                    refresh_dashboard();
+                    busy_.store(false);
+                });
+            } catch (const std::exception& e) {
+                const std::string what = e.what();
+                post([this, what] {
+                    log("Restore failed: " + what, log::Level::Error);
+                    toast("Restore failed - see Logs", log::Level::Error);
+                    busy_.store(false);
+                });
+            }
+        });
+    });
 }
 
 // ── Backup Bundle (.gltbak) ──────────────────────────────────────────────────
 
 void App::create_bundle(std::wstring save_path, std::string title) {
+    if (busy()) return;
     busy_.store(true);
     log_group("Create Bundle");
 
-    workers_.emplace_back([this, save_path = std::move(save_path),
-                           title = std::move(title)] {
+    spawn_worker([this, save_path = std::move(save_path),
+                  title = std::move(title)]() mutable {
         try {
             auto b = bundle::capture_bundle(title);
             if (!bundle::write_bundle(save_path, b)) {
@@ -527,8 +1107,9 @@ void App::create_bundle(std::wstring save_path, std::string title) {
                 });
                 return;
             }
-            post([this, path = std::wstring(save_path)] {
+            post([this, path = std::move(save_path)] {
                 log("Bundle created: " + str::to_utf8(path), log::Level::Success);
+                toast("Bundle saved.", log::Level::Success);
                 busy_.store(false);
             });
         } catch (const std::exception& e) {
@@ -551,10 +1132,7 @@ bool App::open_bundle(std::wstring path) {
             return false;
         }
         bundle_ = std::move(*b);
-
-        // Compute diff against live system for the preview UI.
         bundle_diffs_ = bundle::diff_bundle(*bundle_);
-
         log("Bundle opened: " + bundle_->title, log::Level::Success);
         return true;
     } catch (const std::exception& e) {
@@ -566,25 +1144,46 @@ bool App::open_bundle(std::wstring path) {
 }
 
 void App::apply_bundle(bool dry_run) {
-    if (!bundle_) return;
+    if (!bundle_ || busy()) return;
 
     busy_.store(true);
-    log_group("Apply Bundle");
+    log_group(dry_run ? "Apply Bundle (preview)" : "Apply Bundle");
+    const auto b_copy = *bundle_;             // value copy: no race with clear_bundle()
+    const auto opts = bundle_options_;        // value copy of section toggles
 
-    workers_.emplace_back([this, dry_run] {
+    spawn_worker([this, b_copy, opts, dry_run] {
         try {
-            auto notes = bundle::apply_bundle(*bundle_, bundle_options_, dry_run);
+            if (!dry_run && (opts.configs_db || opts.smk_conf) && !procs::running().empty()) {
+                procs::CloseOptions copts;
+                copts.force = true;
+                const auto cres = procs::close_gameloop(copts);
+                if (!cres.ok) {
+                    post([this] {
+                        log("Bundle apply aborted: could not close GameLoop.",
+                            log::Level::Error);
+                        busy_.store(false);
+                    });
+                    return;
+                }
+            }
+            auto notes = bundle::apply_bundle(b_copy, opts, dry_run);
+            if (!dry_run && drift_) drift_->set_baseline();
             post([this, notes = std::move(notes), dry_run] {
                 log_many(notes, log::Level::Success);
                 if (!dry_run) {
+                    drift_state_ = DriftState::Stable;
                     log("Bundle applied. Relaunch GameLoop.", log::Level::Success);
                     refresh_dashboard();
+                    refresh_backups();
                 }
+                toast(dry_run ? "Bundle preview finished." : "Bundle applied.",
+                      log::Level::Success);
                 busy_.store(false);
             });
         } catch (const std::exception& e) {
             post([this, what = std::string(e.what())] {
                 log("Bundle apply failed: " + what, log::Level::Error);
+                toast("Bundle apply failed", log::Level::Error);
                 busy_.store(false);
             });
         }
@@ -597,7 +1196,7 @@ void App::clear_bundle() {
     bundle_path_.clear();
 }
 
-// ── CLI (headless) support ─────────────────────────────────────────────
+// ── CLI (headless) support ───────────────────────────────────────────────────
 
 std::string App::create_bundle_sync(std::wstring save_path, std::string title) {
     std::ostringstream out;
@@ -655,14 +1254,14 @@ std::string App::list_backups_sync() {
     return out.str();
 }
 
-// ── Self-update ────────────────────────────────────────────────────────────
+// ── Self-update ──────────────────────────────────────────────────────────────
 
 void App::check_update(bool manual) {
     if (update_.busy) return;
     update_.busy = true;
     if (manual) update_.error.clear();
 
-    workers_.emplace_back([this, manual] {
+    spawn_worker([this, manual] {
         try {
             auto rel = update::fetch_latest();
             const bool avail = update::is_newer(rel.tag, report::kVersion);
@@ -681,22 +1280,12 @@ void App::check_update(bool manual) {
                 update_.setup_path.clear();
                 update_.kind = rel.kind;
                 if (avail) {
-                    if (rel.kind == glt::update::Kind::None) {
-                        // Newer tag, but nothing this build can install — the
-                        // release page is the only actionable path.
-                        log("Update available: " + rel.tag +
-                                " — but the release carries no asset this build can "
-                                "install. See the About page.",
-                            log::Level::Info);
-                    } else {
-                        log("Update available: " + rel.tag + " (this build is v" +
-                                report::kVersion + "). See the About page.",
-                            log::Level::Info);
-                    }
-                } else if (manual) {
-                    log("You are on the latest release (v" +
-                            std::string(report::kVersion) + ").",
+                    log("Update available: " + rel.tag + " (this build is v" +
+                            report::kVersion + "). See Settings.",
                         log::Level::Info);
+                } else if (manual) {
+                    log("You are on the latest published release (v" +
+                            std::string(report::kVersion) + ").", log::Level::Info);
                 }
             });
         } catch (const std::exception& e) {
@@ -713,29 +1302,32 @@ void App::check_update(bool manual) {
     });
 }
 
-void App::install_update() {
+void App::install_update(bool auto_mode) {
     if (update_.busy || !update_.available) return;
     update_.busy = true;
     update_.error.clear();
 
-    workers_.emplace_back([this] {
+    // Snapshot fields needed by the worker on the UI thread.
+    const auto kind = update_.kind;
+    const auto tag = update_.tag;
+    const auto asset_url = update_.asset_url;
+    const auto sha256 = update_.sha256;
+    const auto asset_size = update_.size;
+
+    spawn_worker([this, kind, tag, asset_url, sha256, asset_size, auto_mode] {
         try {
-            // Installer assets land in %TEMP%; a portable self-replace must be
-            // staged on the running exe's own volume so the final move is a
-            // same-volume rename (a cross-volume move would copy over a live
-            // image and fail).
             std::wstring target;
             {
                 wchar_t temp_dir[MAX_PATH];
                 const DWORD n = ::GetTempPathW(MAX_PATH, temp_dir);
                 const std::wstring base =
-                    update_.kind == glt::update::Kind::Installer
+                    kind == glt::update::Kind::Installer
                         ? (n > 0 && n < MAX_PATH ? std::wstring(temp_dir, n) : std::wstring())
                         : update::running_exe_dir();
                 if (!base.empty()) {
                     target = str::path_join(base,
                                             str::to_wide("GameLoopTunerSetup-") +
-                                                str::to_wide(update_.tag) + L".exe");
+                                                str::to_wide(tag) + L".exe");
                 }
             }
             if (target.empty()) {
@@ -743,19 +1335,15 @@ void App::install_update() {
             }
 
             update::Release rel;
-            rel.tag = update_.tag;
-            rel.asset_url = update_.asset_url;
-            rel.sha256 = update_.sha256;
-            rel.asset_size = update_.size;
-            rel.kind = update_.kind;
+            rel.tag = tag;
+            rel.asset_url = asset_url;
+            rel.sha256 = sha256;
+            rel.asset_size = asset_size;
+            rel.kind = kind;
 
-            log_group("Download " + rel.tag);
             std::uint64_t last_posted = 0;
             const std::string hex = update::download_verified(
                 rel, target, [this, &last_posted](std::uint64_t done, std::uint64_t total) {
-                    // Throttle queue posts: the frame drain runs at most ~60/s
-                    // and a 1.7 MB download on fast fibre would otherwise post
-                    // hundreds of no-op updates.
                     if (done - last_posted < 262144 && (total == 0 || done < total)) return;
                     last_posted = done;
                     post([this, done, total] {
@@ -764,7 +1352,7 @@ void App::install_update() {
                     });
                 });
 
-            post([this, target, hex] {
+            post([this, target, hex, auto_mode] {
                 update_.downloaded = update_.size;
                 update_.setup_path = target;
                 update_.downloaded_ok = true;
@@ -772,21 +1360,7 @@ void App::install_update() {
                 log("Downloaded and verified (sha256 " + hex.substr(0, 16) + "...).",
                     log::Level::Success);
 
-                char prompt[256];
-                std::snprintf(prompt, sizeof(prompt),
-                              update_.kind == glt::update::Kind::Installer
-                                  ? tr("Install %s now? The installer closes the tuner and "
-                                       "replaces the current installation.")
-                                  : tr("Install %s now? The tuner replaces itself with the "
-                                       "verified update and restarts."),
-                              update_.tag.c_str());
-                ask(prompt, [this](bool yes) {
-                    if (!yes) {
-                        log("Install postponed; the verified update stays downloaded "
-                            "and can be installed from the About page.",
-                            log::Level::Info);
-                        return;
-                    }
+                auto perform_install = [this] {
                     std::string err;
                     if (update_.kind == glt::update::Kind::Installer) {
                         if (update::launch_installer(update_.setup_path, err)) {
@@ -803,6 +1377,30 @@ void App::install_update() {
                             log("Update not installed: " + err, log::Level::Warning);
                         }
                     }
+                };
+
+                if (auto_mode) {
+                    log("Automatic update ready (" + update_.tag + "); installing now.",
+                        log::Level::Info);
+                    perform_install();
+                    return;
+                }
+
+                char prompt[256];
+                std::snprintf(prompt, sizeof(prompt),
+                              update_.kind == glt::update::Kind::Installer
+                                  ? tr("Install %s now? The installer closes the tuner and "
+                                       "replaces the current installation.")
+                                  : tr("Install %s now? The tuner replaces itself with the "
+                                       "verified update and restarts."),
+                              update_.tag.c_str());
+                ask(prompt, [this, perform_install](bool yes) {
+                    if (!yes) {
+                        log("Install postponed; the verified update stays downloaded.",
+                            log::Level::Info);
+                        return;
+                    }
+                    perform_install();
                 });
             });
         } catch (const std::exception& e) {
@@ -816,15 +1414,48 @@ void App::install_update() {
     });
 }
 
-// ── Modal ────────────────────────────────────────────────────────────────────
+void App::maybe_auto_update() {
+    if (busy() || update_.busy || exit_requested()) return;
+    if (!settings::get().auto_update_check) return;
+    if (!update_.checked) {
+        check_update(false);
+        return;
+    }
+    // Verified download already done: do not retry a failed install every frame.
+    if (update_.available && !update_.downloaded_ok) {
+        install_update(true);
+    }
+}
+
+// ── Modal prompt queue ───────────────────────────────────────────────────────
 
 void App::ask(std::string question, std::function<void(bool)> on_answer) {
+    Prompt p;
+    p.title = "Confirm Action";
+    p.body = std::move(question);
+    p.confirm_label = "Yes";
+    p.cancel_label = "No";
+    ask_detailed(std::move(p), std::move(on_answer));
+}
+
+void App::ask_detailed(Prompt details, std::function<void(bool)> on_answer) {
+    Prompt p = std::move(details);
+    if (p.title.empty()) p.title = "Confirm Action";
+    if (p.confirm_label.empty()) p.confirm_label = "Yes";
+    if (p.cancel_label.empty()) p.cancel_label = "No";
     {
         std::scoped_lock lock(prompt_mutex_);
-        prompt_ = std::move(question);
+        if (prompt_pending_.load()) {
+            if (prompt_queue_.size() < 16) {
+                prompt_queue_.emplace_back(std::move(p), std::move(on_answer));
+            }
+            return;
+        }
+        prompt_ = p.body;
+        prompt_details_ = std::move(p);
         prompt_action_ = std::move(on_answer);
+        prompt_pending_.store(true);
     }
-    prompt_pending_.store(true);
 }
 
 void App::answer_prompt(bool yes) {
@@ -835,6 +1466,15 @@ void App::answer_prompt(bool yes) {
         std::scoped_lock lock(prompt_mutex_);
         action = std::move(prompt_action_);
         prompt_action_ = nullptr;
+        prompt_.clear();
+        prompt_details_ = Prompt{};
+        if (!prompt_queue_.empty()) {
+            prompt_ = prompt_queue_.front().first.body;
+            prompt_details_ = std::move(prompt_queue_.front().first);
+            prompt_action_ = std::move(prompt_queue_.front().second);
+            prompt_queue_.pop_front();
+            prompt_pending_.store(true);
+        }
     }
     if (action) action(yes);
 }
@@ -842,123 +1482,144 @@ void App::answer_prompt(bool yes) {
 // ── Apply ────────────────────────────────────────────────────────────────────
 
 void App::apply_all() {
+    start_apply_flow(pending_, true);
+}
+
+void App::apply_fixes(std::vector<fixes::Key> keys) {
+    start_apply_flow(std::move(keys), false);
+}
+
+void App::start_apply_flow(std::vector<fixes::Key> keys, bool include_extras, bool force_auto) {
     if (busy()) return;
 
-    // ── Pre-flight gate ─────────────────────────────────────────────────────
-    // A GameLoop update can silently change the schema the fixes were reverse-
-    // engineered against. The preflight converts that failure mode — writes
-    // that succeed but mean nothing — into a loud refusal before the first
-    // backup is even taken. Read-only, a few ms.
-    {
-        const auto pf = preflight::run();
-        if (pf.overall == preflight::Status::Fail) {
-            log_group("Pre-flight check FAILED");
-            for (const auto& c : pf.checks) {
-                if (c.status == preflight::Status::Fail) {
-                    log("  " + c.name + ": " + c.detail, log::Level::Error);
-                } else if (c.status == preflight::Status::Warn) {
-                    log("  " + c.name + ": " + c.detail, log::Level::Warning);
-                }
-            }
-            log("Apply aborted - the GameLoop install does not match the schema the "
-                "fixes expect. Re-apply after the next tuner release, and attach the "
-                "diagnostic report if it persists.",
-                log::Level::Error);
-            toast(tr("GameLoop changed too much to apply fixes safely"),
-                  log::Level::Error);
-            show_page(Page::Logs);
-            return;
-        }
-        if (pf.overall == preflight::Status::Warn) {
-            for (const auto& c : pf.checks) {
-                if (c.status == preflight::Status::Warn) {
-                    log("Pre-flight warning - " + c.name + ": " + c.detail,
-                        log::Level::Warning);
-                }
-            }
-        }
-    }
-
-    std::vector<fixes::Key> keys = pending_;
-    const bool alloc = alloc_pending_;
-    const bool clarity = clarity_pending_;
+    const bool alloc = include_extras && alloc_pending_;
+    const bool clarity = include_extras && clarity_pending_;
     const int cores = alloc_cores_;
     const int mem = alloc_mem_gb_;
     const int level = clarity_level_;
+    const bool dry = settings::get().dry_run;
 
-    if (keys.empty() && !alloc && !clarity) {
-        log("Nothing to apply. Tick fixes on the pages first.", log::Level::Warning);
-        show_page(Page::Logs);
-        return;
-    }
-
-    std::vector<fixes::Key> closable;
-    for (fixes::Key k : keys) {
-        if (k != fixes::Key::Priority) {
-            closable.push_back(k);
+    // Smart skip: when protection is already fully active, do not ask the user
+    // to close GameLoop or rewrite files again — unless this is a dry-run
+    // preview or an explicit forced re-apply from Advanced options.
+    if (!force_auto && !dry && dash_.keymap_protected) {
+        const auto before = keys.size();
+        keys.erase(std::remove(keys.begin(), keys.end(), fixes::Key::AutoSwitch), keys.end());
+        if (keys.size() != before) {
+            log("Auto-switch protection is already active — skipped (nothing to redo).",
+                log::Level::Info);
+            if (keys.empty() && !alloc && !clarity) {
+                toast("Keymap is already fixed and locked — nothing to redo.",
+                      log::Level::Success);
+                return;
+            }
         }
     }
 
-    const auto live = procs::running();
-
-    if (!live.empty() && !closable.empty()) {
-        // DB and smk.conf writes need GameLoop closed. Ask first — a user may
-        // be mid-match and want to finish rather than be closed out.
-        char prompt[256];
-        std::snprintf(prompt, sizeof(prompt),
-                      tr("GameLoop is running (%d processes).\n\nDB and smk.conf "
-                         "writes need it closed.\n\nClose it now?"),
-                      static_cast<int>(live.size()));
-        ask(prompt,
-            [this, keys = std::move(keys), alloc, cores, mem, clarity, level](bool yes) {
-                if (!yes) {
-                    log("Apply cancelled - close GameLoop first.", log::Level::Warning);
-                    busy_.store(false);
-                    return;
-                }
-                run_apply(keys, alloc, cores, mem, clarity, level);
-            });
+    if (keys.empty() && !alloc && !clarity) {
+        toast("Nothing queued. Tick options first, or use Fix Keymaps.", log::Level::Info);
+        log("Nothing to apply. Tick fixes on the pages first.", log::Level::Info);
         return;
     }
 
-    run_apply(std::move(keys), alloc, cores, mem, clarity, level);
+    busy_.store(true); // lock out duplicate Apply clicks during preflight
+
+    spawn_worker([this, keys = std::move(keys), alloc, cores, mem, clarity, level, dry]() mutable {
+        const bool touches_db = std::any_of(keys.begin(), keys.end(),
+                                            [](fixes::Key k) { return k != fixes::Key::Priority; }) ||
+                                clarity;
+
+        if (touches_db && !paths::appdata_db().empty()) {
+            const auto pf = preflight::run();
+            if (pf.overall == preflight::Status::Fail) {
+                post([this, pf] {
+                    log_group("Pre-flight check FAILED");
+                    for (const auto& c : pf.checks) {
+                        if (c.status == preflight::Status::Fail) {
+                            log("  " + c.name + ": " + c.detail, log::Level::Error);
+                        }
+                    }
+                    log("Apply aborted — install does not match the expected schema. "
+                        "Check GameLoop location in Settings, or see Logs.",
+                        log::Level::Error);
+                    toast("GameLoop install/schema check failed — nothing written", log::Level::Error);
+                    page_ = Page::Logs;
+                    busy_.store(false);
+                });
+                return;
+            }
+            if (pf.overall == preflight::Status::Warn) {
+                std::vector<std::string> warns;
+                for (const auto& c : pf.checks) {
+                    if (c.status == preflight::Status::Warn) {
+                        warns.push_back("Pre-flight warning — " + c.name + ": " + c.detail);
+                    }
+                }
+                post([this, warns] { log_many(warns, log::Level::Warning); });
+            }
+        }
+
+        const auto live = procs::running();
+        std::vector<fixes::Key> closable;
+        for (fixes::Key k : keys) if (k != fixes::Key::Priority) closable.push_back(k);
+
+        post([this, keys = std::move(keys), closable, live_n = static_cast<int>(live.size()),
+              alloc, cores, mem, clarity, level, dry]() mutable {
+            const auto cfg = settings::get();
+            if (!dry && !closable.empty() && live_n > 0 && cfg.confirm_close) {
+                char prompt[256];
+                std::snprintf(prompt, sizeof(prompt),
+                              tr("GameLoop is running (%d processes).\n\nDB and smk.conf "
+                                 "writes need it closed.\n\nClose it now?"), live_n);
+                ask(prompt,
+                    [this, keys = std::move(keys), alloc, cores, mem, clarity, level, dry](bool yes) mutable {
+                        if (!yes) {
+                            log("Apply cancelled — close GameLoop first.", log::Level::Info);
+                            toast("Apply cancelled", log::Level::Info);
+                            busy_.store(false);
+                            return;
+                        }
+                        run_apply(keys, alloc, cores, mem, clarity, level, dry);
+                    });
+            } else {
+                run_apply(keys, alloc, cores, mem, clarity, level, dry);
+            }
+        });
+    });
 }
 
 void App::run_apply(std::vector<fixes::Key> keys, bool alloc, int cores, int mem_gb,
-                    bool clarity, int clarity_level) {
+                    bool clarity, int clarity_level, bool dry) {
     busy_.store(true);
-    show_page(Page::Logs);
-    log_group(dry_run_ ? "Apply All (Dry-run)" : "Apply All");
+    page_ = Page::Logs; // stream progress visibly without re-triggering dashboard gathers
+    log_group(dry ? "Apply All (Dry-run preview — nothing written)" : "Apply All");
 
-    workers_.emplace_back(
-        [this, keys = std::move(keys), alloc, cores, mem_gb, clarity, clarity_level] {
+    spawn_worker(
+        [this, keys = std::move(keys), alloc, cores, mem_gb, clarity, clarity_level, dry]() mutable {
             const std::wstring dbp = paths::appdata_db();
             const std::wstring jpath = journal::path_for(dbp);
-            const bool dry = dry_run_;
 
+            int total = static_cast<int>(keys.size()) + (alloc ? 1 : 0) + (clarity ? 1 : 0);
             int success = 0;
+            std::vector<fixes::Key> succeeded_keys;
 
+            // Dry-run NEVER closes processes or touches GameLoop.
             std::vector<fixes::Key> closable;
-            for (fixes::Key k : keys) {
-                if (k != fixes::Key::Priority) {
-                    closable.push_back(k);
-                }
-            }
+            for (fixes::Key k : keys) if (k != fixes::Key::Priority) closable.push_back(k);
 
-            if (!closable.empty() && !procs::running().empty()) {
+            if (!dry && !closable.empty() && !procs::running().empty()) {
                 post([this] { log("Closing GameLoop before applying fixes...", log::Level::Info); });
                 procs::CloseOptions copts;
-                copts.grace_wait_s = 3;
-                copts.kill_wait_ms = 2000;
+                copts.grace_wait_s = 5;
+                copts.kill_wait_ms = 1500;
                 copts.force = true;
                 const auto cres = procs::close_gameloop(copts);
-                post([this, notes = cres.notes] {
-                    log_many(notes, log::Level::Info);
-                });
+                post([this, notes = cres.notes] { log_many(notes, log::Level::Info); });
                 if (!cres.ok) {
                     post([this] {
-                        log("Apply aborted: GameLoop could not be closed. Close it manually before applying fixes.",
-                            log::Level::Error);
+                        log("Apply aborted: GameLoop could not be closed. Close it manually "
+                            "before applying fixes.", log::Level::Error);
+                        toast("Apply aborted: GameLoop still running", log::Level::Error);
                         busy_.store(false);
                     });
                     return;
@@ -971,26 +1632,24 @@ void App::run_apply(std::vector<fixes::Key> keys, bool alloc, int cores, int mem
                 try {
                     std::vector<std::string> notes;
                     switch (k) {
-                        case fixes::Key::AutoSwitch:  notes = fixes::disable_auto_switch(dry); break;
-                        case fixes::Key::Latency:     notes = fixes::set_latency(dry); break;
-                        case fixes::Key::NoFrameGen:  notes = fixes::set_no_frame_gen(dry); break;
-                        case fixes::Key::Priority:    notes = fixes::set_priorities(dry); break;
+                        case fixes::Key::AutoSwitch: notes = fixes::disable_auto_switch(dry); break;
+                        case fixes::Key::Latency:    notes = fixes::set_latency(dry); break;
+                        case fixes::Key::NoFrameGen: notes = fixes::set_no_frame_gen(dry); break;
+                        case fixes::Key::Priority:   notes = fixes::set_priorities(dry); break;
                     }
 
-                    std::vector<std::string> indented;
-                    indented.reserve(notes.size());
-                    for (const auto& n : notes) indented.push_back("  " + n);
-
-                    post([this, name, indented] {
-                        log("[" + name + "] applied successfully", log::Level::Success);
-                        log_many(indented, log::Level::Info);
+                    post([this, name, notes, dry] {
+                        log("[" + name + "] " + (dry ? "preview ready" : "applied"),
+                            log::Level::Success);
+                        for (const auto& n : notes) log("  " + n, log::Level::Info);
                     });
 
-                    if (!dry && !jpath.empty() && !dbp.empty()) {
+                    if (!dry && !jpath.empty()) {
                         (void)journal::record(jpath, name,
-                                        "{\"backup\": \"see Configs.db.bak-* in the db dir\"}");
+                                              "{\"backup\": \"see Configs.db.bak-* in the db dir\"}");
                     }
                     ++success;
+                    succeeded_keys.push_back(k);
                 } catch (const std::exception& e) {
                     post([this, name, msg = std::string(e.what())] {
                         log("[" + name + "] FAILED: " + msg, log::Level::Error);
@@ -998,26 +1657,22 @@ void App::run_apply(std::vector<fixes::Key> keys, bool alloc, int cores, int mem
                 }
             }
 
-            // Allocation is not a Configs.db write — it goes to the registry,
-            // so it is journalled with its previous values instead of a backup
-            // pointer.
             if (alloc) {
+                // Capture previous allocation BEFORE writing it (journal undo).
+                const auto before = reg::perf_allocation();
                 try {
                     auto notes = fixes::apply_alloc(cores, mem_gb, dry);
-                    post([this, notes] {
-                        log("[alloc] applied", log::Level::Success);
-                        log_many(notes, log::Level::Info);
+                    post([this, notes, dry] {
+                        log(dry ? "[alloc] preview ready" : "[alloc] applied", log::Level::Success);
+                        for (const auto& n : notes) log("  " + n, log::Level::Info);
                     });
                     if (!dry && !jpath.empty()) {
-                        const auto before = reg::perf_allocation();
                         (void)journal::record(
                             jpath, "alloc",
                             "{\"cores\": " +
-                                std::string(before.cpu_cores ? std::to_string(*before.cpu_cores)
-                                                              : "null") +
+                                std::string(before.cpu_cores ? std::to_string(*before.cpu_cores) : "null") +
                                 ", \"mem_gb\": " +
-                                std::string(before.memory_gb ? std::to_string(*before.memory_gb)
-                                                              : "null") +
+                                std::string(before.memory_gb ? std::to_string(*before.memory_gb) : "null") +
                                 "}");
                     }
                     ++success;
@@ -1031,9 +1686,9 @@ void App::run_apply(std::vector<fixes::Key> keys, bool alloc, int cores, int mem
             if (clarity) {
                 try {
                     auto notes = fixes::set_clarity(clarity_level, dry);
-                    post([this, notes] {
-                        log("[clarity] applied", log::Level::Success);
-                        log_many(notes, log::Level::Info);
+                    post([this, notes, dry] {
+                        log(dry ? "[clarity] preview ready" : "[clarity] applied", log::Level::Success);
+                        for (const auto& n : notes) log("  " + n, log::Level::Info);
                     });
                     ++success;
                 } catch (const std::exception& e) {
@@ -1043,65 +1698,73 @@ void App::run_apply(std::vector<fixes::Key> keys, bool alloc, int cores, int mem
                 }
             }
 
-            post([this, success, dry] {
-                log("Finished applying " + std::to_string(success) + " fixes. Restart GameLoop.",
-                    log::Level::Progress);
-                if (!dry) {
-                    // Move successfully applied fixes from pending to applied,
-                    // so they show as checked but won't be re-run on the next
-                    // Apply All unless the user explicitly toggles them.
-                    for (fixes::Key k : pending_) {
-                        if (std::find(applied_.begin(), applied_.end(), k) == applied_.end())
-                            applied_.push_back(k);
+            if (!dry && drift_) {
+                std::scoped_lock op_lock(drift_op_mutex_);
+                if (!shutting_down_.load()) drift_->set_baseline();
+            }
+
+            post([this, success, total, dry, alloc, clarity, keys, succeeded_keys]() mutable {
+                for (fixes::Key k : succeeded_keys) {
+                    if (std::find(applied_.begin(), applied_.end(), k) == applied_.end()) {
+                        applied_.push_back(k);
                     }
-                    pending_.clear();
                 }
-
-                // Re-baseline so the drift monitor compares against what we
-                // just wrote rather than what was there before.
-                if (!dry && drift_) {
-                    drift_->set_baseline();
+                // Remove only succeeded fixes from pending_ (untouched toggles stay queued).
+                pending_.erase(std::remove_if(pending_.begin(), pending_.end(),
+                                              [&](fixes::Key k) {
+                                                  return std::find(succeeded_keys.begin(),
+                                                                   succeeded_keys.end(), k) != succeeded_keys.end();
+                                              }), pending_.end());
+                if (!dry) {
+                    if (alloc) alloc_pending_ = false;
+                    if (clarity) clarity_pending_ = false;
                     drift_state_ = DriftState::Stable;
+                    log("Finished: " + std::to_string(success) + " of " + std::to_string(total) +
+                            " applied successfully. Relaunch GameLoop to load changes.",
+                        log::Level::Progress);
+                    toast("Done! Relaunch GameLoop to use your changes.",
+                          success == total ? log::Level::Success : log::Level::Warning);
+                } else {
+                    log("Dry-run preview complete (" + std::to_string(success) + " of " +
+                            std::to_string(total) + " simulated). Nothing was changed.",
+                        log::Level::Success);
+                    toast("Preview complete — nothing was changed.", log::Level::Info);
                 }
-
                 refresh_dashboard();
-                toast("Fixes applied successfully!", log::Level::Success);
                 busy_.store(false);
             });
         });
 }
 
-// ── Close GameLoop ───────────────────────────────────────────────────────────
+// ── Close / Launch GameLoop ──────────────────────────────────────────────────
 
 void App::close_gameloop() {
     if (busy()) return;
-
-    if (procs::running().empty()) {
-        log("GameLoop is not running.", log::Level::Info);
-        toast("GameLoop is not running.", log::Level::Info);
-        return;
-    }
-
     busy_.store(true);
-    show_page(Page::Logs);
     log_group("Close GameLoop");
 
-    workers_.emplace_back([this] {
+    spawn_worker([this] {
+        if (procs::running().empty()) {
+            post([this] {
+                log("GameLoop is not running.", log::Level::Info);
+                toast("GameLoop is not running.", log::Level::Info);
+                busy_.store(false);
+                refresh_dashboard();
+            });
+            return;
+        }
+
         procs::CloseOptions opts;
         opts.grace_wait_s = 6;
-        opts.kill_wait_ms = 3000;
+        opts.kill_wait_ms = 2000;
         opts.force = true;
-        // The service is deliberately NOT stopped here. GameLoop auto-starts
-        // it on the next launch, so stopping it changes machine state beyond
-        // the current session. The dedicated force path in the sidebar is the
-        // only place that opts in.
         opts.stop_service_now = false;
 
         const auto res = procs::close_gameloop(opts);
         post([this, res] {
             log_many(res.notes, log::Level::Info);
             if (res.ok) {
-                log("GameLoop closed.", log::Level::Success);
+                log("GameLoop closed cleanly.", log::Level::Success);
                 toast("GameLoop closed cleanly.", log::Level::Success);
             } else {
                 std::string names;
@@ -1109,11 +1772,8 @@ void App::close_gameloop() {
                     if (!names.empty()) names += ", ";
                     names += str::to_utf8(p.name) + "(" + std::to_string(p.pid) + ")";
                 }
-                log("Still running: " + names +
-                        ". Right-click the GameLoop tray icon -> Quit, or force-stop the "
-                        "service.",
-                    log::Level::Error);
-                toast("Could not terminate all processes", log::Level::Error);
+                log("Still running: " + names + ". Try tray icon -> Quit.", log::Level::Error);
+                toast("Could not close all GameLoop processes", log::Level::Error);
             }
             busy_.store(false);
             refresh_dashboard();
@@ -1124,47 +1784,57 @@ void App::close_gameloop() {
 void App::launch_gameloop() {
     const std::wstring exe = paths::launcher_exe();
     if (exe.empty()) {
-        log("GameLoop launcher executable not found in install paths.", log::Level::Error);
-        toast("GameLoop executable not found", log::Level::Error);
+        log("GameLoop launcher not found. Check Settings -> GameLoop Locations.",
+            log::Level::Error);
+        toast("GameLoop executable not found — check Settings", log::Level::Error);
         return;
     }
 
-    HINSTANCE res = ::ShellExecuteW(nullptr, L"open", exe.c_str(), nullptr, nullptr, SW_SHOW);
+    const std::wstring args = paths::launcher_args();
+    // Set working directory to the executable's own folder so custom install
+    // locations resolve relative DLLs, config and Image paths properly.
+    const std::wstring workdir = str::path_parent(exe);
+    HINSTANCE res = ::ShellExecuteW(nullptr, L"open", exe.c_str(),
+                                    args.empty() ? nullptr : args.c_str(),
+                                    workdir.c_str(), SW_SHOW);
     if (reinterpret_cast<INT_PTR>(res) > 32) {
         log("Launched GameLoop: " + str::to_utf8(exe), log::Level::Success);
-        toast("GameLoop launched successfully!", log::Level::Success);
+        toast("GameLoop launched.", log::Level::Success);
+        refresh_dashboard();
     } else {
-        log("Failed to launch GameLoop (error code " + std::to_string(reinterpret_cast<INT_PTR>(res)) + ")",
-            log::Level::Error);
+        log("Failed to launch GameLoop (error code " +
+                std::to_string(reinterpret_cast<INT_PTR>(res)) + ")", log::Level::Error);
         toast("Failed to launch GameLoop", log::Level::Error);
     }
 }
 
 void App::toast(std::string msg, log::Level level) {
-    post([this, m = std::move(msg), level] {
+    post([this, m = std::move(msg), level]() mutable {
         toast_.message = std::move(m);
         toast_.level = level;
-        toast_.expires_at = std::chrono::steady_clock::now() + std::chrono::milliseconds(3500);
+        toast_.expires_at = std::chrono::steady_clock::now() + std::chrono::milliseconds(3800);
         toast_.active = true;
     });
 }
 
 void App::revert_all() {
     show_page(Page::Backups);
-    log("To revert changes, restore the latest backup from the list.", log::Level::Info);
+    log("To revert changes, restore a backup from the list.", log::Level::Info);
 }
 
 void App::export_report() {
     if (busy()) return;
     busy_.store(true);
     log_group("Diagnostic report");
-    workers_.emplace_back([this] {
+    spawn_worker([this] {
         const std::string path = report::export_to_desktop();
         post([this, path] {
             if (path.empty()) {
                 log("Report export failed.", log::Level::Error);
+                toast("Report export failed", log::Level::Error);
             } else {
                 log("Report written: " + path, log::Level::Success);
+                toast("Diagnostic report saved to Desktop.", log::Level::Success);
             }
             busy_.store(false);
         });
@@ -1174,7 +1844,7 @@ void App::export_report() {
 // ── Drift ────────────────────────────────────────────────────────────────────
 
 void App::pump_drift() {
-    if (!drift_) return;
+    if (!drift_ || shutdown_done_) return;
 
     auto reports = drift_->drain_pending();
     for (auto& drifts : reports) {
@@ -1198,28 +1868,22 @@ void App::pump_drift() {
     }
 
     if (tex_drift) {
-        log("The engine restored a jump-trigger template or unlocked smk.conf (local "
-            "template pack / app update). Re-run the recommended fix to re-blind and "
-            "re-lock; the landing content (flat blobs) still holds.",
+        log("The engine restored a jump-trigger template or unlocked smk.conf. "
+            "Re-run the recommended fix to re-blind and re-lock.",
             log::Level::Warning);
     } else {
-        log("Re-apply: quit GameLoop (tray -> Quit), tick the recommended fix, Apply All.",
+        log("A tracked setting reverted. Re-apply from the Keymaps / Performance page.",
             log::Level::Warning);
     }
 
-    // Offer to re-apply automatically. The user can decline and do it manually.
     ask("GameLoop reverted a setting (drift detected).\n\nRe-apply the recommended "
-        "fix now? GameLoop will be closed if needed.",
+        "keymap fix now? GameLoop will be closed if needed.",
         [this](bool yes) {
             if (!yes) {
-                log("Drift re-apply declined.", log::Level::Warning);
+                log("Drift re-apply declined.", log::Level::Info);
                 return;
             }
-            if (pending_.empty()) {
-                // Nothing ticked - tick the recommended fullchain.
-                pending_.push_back(fixes::Key::AutoSwitch);
-            }
-            apply_all();
+            apply_fixes({fixes::Key::AutoSwitch});
         });
 }
 

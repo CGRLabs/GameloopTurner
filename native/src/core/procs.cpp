@@ -1,6 +1,7 @@
 #include "glt/core/procs.hpp"
 
 #include "glt/core/log.hpp"
+#include "glt/core/paths.hpp"
 #include "glt/core/strings.hpp"
 
 #include <windows.h>
@@ -13,6 +14,7 @@
 
 #include <algorithm>
 #include <map>
+#include <set>
 #include <vector>
 
 namespace glt::procs {
@@ -25,10 +27,11 @@ namespace {
 // Ported verbatim from procs.py::KILL_ORDER.
 constexpr std::wstring_view kKillOrder[] = {
     L"gameloopvm.exe",          L"gameloopemulator.exe",
-    L"gameloopassistant.exe",   L"gameloopassistanttoast.exe",
-    L"gameloopdldsvr.exe",      L"gameloopvfs.exe",
-    L"gameloopupdate.exe",      L"gameloopinstaller.exe",
-    L"cefrendererprocess.exe",  L"gameloop.exe",
+    L"glaboxheadless.exe",      L"gameloopassistant.exe",
+    L"gameloopassistanttoast.exe", L"gameloopdldsvr.exe",
+    L"gameloopvfs.exe",         L"gameloopupdate.exe",
+    L"gameloopinstaller.exe",   L"cefrendererprocess.exe",
+    L"gameloop.exe",            L"glaboxsvc.exe",
     L"gamelooplauncher.exe",
 };
 
@@ -128,6 +131,46 @@ struct EnumGuard {
     ~EnumGuard() { g_enum_ctx = saved; }
 };
 
+std::wstring exe_path_for_pid(std::uint32_t pid) {
+    HANDLE h = ::OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid);
+    if (!h) return {};
+    wchar_t buf[32768]{};
+    DWORD len = static_cast<DWORD>(std::size(buf));
+    std::wstring out;
+    if (::QueryFullProcessImageNameW(h, 0, buf, &len) && len > 0) {
+        out.assign(buf, len);
+    }
+    ::CloseHandle(h);
+    return out;
+}
+
+// Generic image names (CEF renderers, app markets) can belong to other apps or
+// to a second GameLoop installation on another drive. Verify their executable
+// lives inside the selected GameLoop installation / its GameLoopData sibling
+// before reporting, closing, or reprioritising them.
+bool process_matches_selected_install(std::uint32_t pid, std::wstring_view image_lower) {
+    const bool specific =
+        image_lower.rfind(L"gameloop", 0) == 0 || image_lower.rfind(L"glabox", 0) == 0;
+    const std::wstring root = paths::install_root();
+    if (root.empty()) return true; // No known install root: fall back to name-only.
+    const std::wstring exe = exe_path_for_pid(pid);
+    if (exe.empty()) return specific; // Cannot query SYSTEM process path: allow named GL processes.
+
+    const std::wstring exe_l = str::ascii_lower(exe);
+    const std::wstring root_l = str::ascii_lower(root);
+    auto under = [&](const std::wstring& dir) {
+        if (dir.empty()) return false;
+        if (exe_l == dir) return true;
+        return exe_l.size() > dir.size() && exe_l.rfind(dir, 0) == 0 &&
+               (dir.back() == L'\\' || exe_l[dir.size()] == L'\\');
+    };
+    if (under(root_l)) return true;
+    const std::wstring data_sibling = str::ascii_lower(
+        str::path_join(str::path_parent(root), L"GameLoopData"));
+    if (under(data_sibling)) return true;
+    return false; // Outside selected root -> different install.
+}
+
 } // namespace
 
 // ── Identity ─────────────────────────────────────────────────────────────────
@@ -145,6 +188,8 @@ bool is_gameloop_image(std::wstring_view image_name) {
 
     // Additional known GameLoop and Tencent emulator components
     constexpr std::wstring_view kKnown[] = {
+        L"glaboxheadless.exe",
+        L"glaboxsvc.exe",
         L"cefrendererprocess.exe",
         L"appmarket.exe",
         L"androidprocess.exe",
@@ -168,6 +213,7 @@ std::vector<ProcInfo> list_gameloop() {
 
     for (auto& p : snapshot_all()) {
         if (!is_gameloop_image(p.name)) continue;
+        if (!process_matches_selected_install(p.pid, str::ascii_lower(p.name))) continue;
         p.mem_kb = working_set_kb(p.pid);
         out.push_back(std::move(p));
     }
@@ -320,8 +366,15 @@ std::vector<ProcInfo> graceful_close(int wait_s) {
         ::PostMessageW(h, WM_CLOSE, 0, 0);
     }
 
-    if (wait_s > 0) ::Sleep(static_cast<DWORD>(wait_s) * 1000);
-    return running();
+    // Poll and return as soon as everything exits instead of always sleeping
+    // the full grace window (which made every close take >= 6 seconds).
+    const ULONGLONG deadline = ::GetTickCount64() + static_cast<ULONGLONG>(wait_s) * 1000ull;
+    for (;;) {
+        auto left = running();
+        if (left.empty()) return left;
+        if (::GetTickCount64() >= deadline) return left;
+        ::Sleep(200);
+    }
 }
 
 std::vector<ProcInfo> kill_pids(const std::vector<std::uint32_t>& pids, bool force,
@@ -340,7 +393,10 @@ std::vector<ProcInfo> kill_pids(const std::vector<std::uint32_t>& pids, bool for
     // would leave the VM child alive and the ladder would report "still
     // running" forever.
     std::vector<std::uint32_t> targets;
+    std::set<std::uint32_t> visited; // PID-reuse cycles would recurse forever
+    const std::uint32_t self_pid = static_cast<std::uint32_t>(::GetCurrentProcessId());
     auto descend = [&](std::uint32_t root, auto&& self) -> void {
+        if (root == 0 || root == self_pid || !visited.insert(root).second) return;
         targets.push_back(root);
         for (const auto& p : all) {
             if (p.parent_pid == root) self(p.pid, self);
@@ -386,15 +442,26 @@ std::vector<ProcInfo> kill_pids(const std::vector<std::uint32_t>& pids, bool for
         open_handles.push_back(h);
     }
 
-    // Wait for the terminated processes to actually unmap, release file locks,
-    // and exit kernel structures so Configs.db / smk.conf are clean.
-    for (HANDLE h : open_handles) {
-        ::WaitForSingleObject(h, 1500);
-        ::CloseHandle(h);
+    // Wait for handles concurrently (batches of MAXIMUM_WAIT_OBJECTS) within a
+    // bounded budget rather than 1.5s per handle sequentially.
+    const ULONGLONG deadline = ::GetTickCount64() + 2500ull;
+    for (std::size_t i = 0; i < open_handles.size(); i += MAXIMUM_WAIT_OBJECTS) {
+        const std::size_t count = std::min<std::size_t>(MAXIMUM_WAIT_OBJECTS, open_handles.size() - i);
+        const ULONGLONG now = ::GetTickCount64();
+        if (now >= deadline) break;
+        ::WaitForMultipleObjects(static_cast<DWORD>(count), open_handles.data() + i,
+                                 FALSE, static_cast<DWORD>(deadline - now));
     }
+    for (HANDLE h : open_handles) ::CloseHandle(h);
 
-    if (wait_ms > 0) ::Sleep(static_cast<DWORD>(wait_ms));
-    return running();
+    // Poll for teardown completion up to wait_ms, returning early once clean.
+    const ULONGLONG settle_end = ::GetTickCount64() + static_cast<ULONGLONG>(std::max(0, wait_ms));
+    for (;;) {
+        auto left = running();
+        if (left.empty()) return left;
+        if (::GetTickCount64() >= settle_end) return left;
+        ::Sleep(100);
+    }
 }
 
 std::vector<std::string> tray_quit_fallback(int wait_s) {
@@ -529,7 +596,9 @@ std::vector<std::pair<std::wstring, std::wstring>> default_priority_plan() {
     return {
         {L"gameloopemulator.exe", std::wstring(kPrioHigh)},
         {L"gameloopvm.exe", std::wstring(kPrioHigh)},
+        {L"glaboxheadless.exe", std::wstring(kPrioHigh)},
         {L"gameloop.exe", std::wstring(kPrioHigh)},
+        {L"glaboxsvc.exe", std::wstring(kPrioAbove)},
         {L"gameloopassistant.exe", std::wstring(kPrioAbove)},
         {L"gameloopdldsvr.exe", std::wstring(kPrioBelow)},
     };

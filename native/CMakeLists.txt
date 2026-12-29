@@ -8,7 +8,7 @@
 cmake_minimum_required(VERSION 3.24)
 
 project(GameLoopTuner
-        VERSION 1.2.0
+        VERSION 2.5.0
         DESCRIPTION "GameLoop Tuner — native"
         LANGUAGES C CXX)
 
@@ -51,7 +51,7 @@ configure_file("${CMAKE_SOURCE_DIR}/../mythic.ico" "${GLT_ICON}" COPYONLY)
 set(GLT_BUNDLE_ICON "${CMAKE_CURRENT_BINARY_DIR}/gltbak.ico")
 configure_file("${CMAKE_CURRENT_SOURCE_DIR}/gltbak.ico" "${GLT_BUNDLE_ICON}" COPYONLY)
 set(GLT_RC "${CMAKE_CURRENT_BINARY_DIR}/glt_resources.rc")
-configure_file(cmake/glt_resources.rc "${GLT_RC}" COPYONLY)
+configure_file(cmake/glt_resources.rc "${GLT_RC}")
 
 # ── Third party ──────────────────────────────────────────────────────────────
 include(FetchContent)
@@ -118,7 +118,7 @@ function(glt_size_optimise target)
         /Gy        # function-level linking
         /Gw        # optimise global data for locality
         /DNDEBUG
-        /GS-       # no stack cookies; nothing here needs them
+        /GS        # stack cookies: enabled for file/DB/XML parsers and shell glue
         /GR-       # no RTTI: ImGui/stb-style code never uses dynamic_cast
         /Zc:__cplusplus
         /Zc:inline
@@ -184,10 +184,14 @@ set(GLT_UI_SOURCES
     src/ui/page_backups.cpp
     src/ui/page_backup_bundle.cpp
     src/ui/page_logs.cpp
-    src/ui/page_about.cpp)
+    src/ui/page_about.cpp
+    src/ui/icon.cpp
+    src/ui/guide.cpp
+    src/ui/intro.cpp)
 
 set(GLT_CORE_SOURCES
     src/core/strings.cpp
+    src/core/settings.cpp
     src/core/log.cpp
     src/core/i18n.cpp
     src/core/translations.cpp
@@ -233,13 +237,13 @@ function(glt_configure_core target)
         # Single source of truth for the version: project(... VERSION ...). The
         # installer already gets the same define; report::kVersion and the
         # update check read it so a release cannot ship two disagreeing numbers.
-        GLT_VERSION="${PROJECT_VERSION}.beta")
+        GLT_VERSION="${PROJECT_VERSION}")
 
     target_link_libraries(${target} PUBLIC
         glt_sqlite3
         glt_imgui
         glt_json
-        d3d11 dxgi advapi32 shell32 user32 psapi ole32 gdi32 shlwapi dwmapi
+        d3d11 dxgi advapi32 shell32 user32 psapi ole32 gdi32 shlwapi dwmapi iphlpapi
         # comctl32: InitCommonControlsEx (common controls / themed dialogs).
         # ws2_32:   getaddrinfo + socket for the hosts-file probe.
         # winhttp:  the update check + setup download (HTTPS, system proxy).

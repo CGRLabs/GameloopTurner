@@ -451,37 +451,48 @@ std::vector<int> jump_tex_ids(const db::Connection& con, std::string_view pkg,
                               std::string_view active_mode) {
     std::vector<int> ids;
 
+    // Newer builds suffix the jump-table key with version + policy + content
+    // hash (offcial_config2.<pkg>.2.7.0.19.12.policy1.<hash>), so the exact
+    // classic key reads nothing there and the caller falls back to stale
+    // hardcoded ids, leaving live jump triggers (10012/10020/10022 on mode
+    // 13/2220 builds) in smk.conf. Read the exact key plus every suffixed
+    // sibling and union their triggers.
+    const std::string exact = official_config_key(pkg);
     std::vector<db::Value> params;
-    params.emplace_back(official_config_key(pkg));
-    const auto v = con.query_one(
-        "SELECT value1 FROM key_map_configs_cache_official WHERE key=?", params);
-    if (!v || v->is_null()) return ids;
+    params.emplace_back(exact);
+    params.emplace_back(exact + ".%");
+    const auto rows = con.query(
+        "SELECT value1 FROM key_map_configs_cache_official WHERE key=? OR key LIKE ?", params);
 
-    const std::string xml = v->as_text();
-    std::size_t pos = 0;
-    while (true) {
-        const auto hit = xml.find("<Switch ", pos);
-        if (hit == std::string::npos) break;
-        const auto end = xml.find('>', hit);
-        if (end == std::string::npos) break;
-        const std::string_view tag(xml.data() + hit, end - hit + 1);
-        pos = end + 1;
+    for (const auto& row : rows) {
+        const auto& v = row.at(0);
+        if (v.is_null()) continue;
+        const std::string xml = v.as_text();
+        std::size_t pos = 0;
+        while (true) {
+            const auto hit = xml.find("<Switch ", pos);
+            if (hit == std::string::npos) break;
+            const auto end = xml.find('>', hit);
+            if (end == std::string::npos) break;
+            const std::string_view tag(xml.data() + hit, end - hit + 1);
+            pos = end + 1;
 
-        const std::string mode = tag_attr(tag, "ModeID");
-        if (mode.empty() || mode == active_mode) continue;
+            const std::string mode = tag_attr(tag, "ModeID");
+            if (mode.empty() || mode == active_mode) continue;
 
-        const std::string tid = tag_attr(tag, "TextureId");
-        if (tid.empty()) continue;
-        int tex = 0;
-        try {
-            tex = std::stoi(tid);
-        } catch (...) {
-            continue;
+            const std::string tid = tag_attr(tag, "TextureId");
+            if (tid.empty()) continue;
+            int tex = 0;
+            try {
+                tex = std::stoi(tid);
+            } catch (...) {
+                continue;
+            }
+            if (tex <= 0) continue;
+
+            ids.push_back(10000 + tex);        // primary series
+            ids.push_back(30000 + tex);        // 30xxx twin, a second binding
         }
-        if (tex <= 0) continue;
-
-        ids.push_back(10000 + tex);        // primary series
-        ids.push_back(30000 + tex);        // 30xxx twin, a second binding
     }
 
     std::sort(ids.begin(), ids.end());
@@ -492,22 +503,28 @@ std::vector<int> jump_tex_ids(const db::Connection& con, std::string_view pkg,
 std::vector<std::string> jump_tags_detail(const db::Connection& con, std::string_view pkg) {
     std::vector<std::string> out;
 
+    // Same suffixed-key widening as jump_tex_ids: newer builds keep the
+    // jump table under offcial_config2.<pkg>.<ver>.policy1.<hash>.
+    const std::string exact = official_config_key(pkg);
     std::vector<db::Value> params;
-    params.emplace_back(official_config_key(pkg));
+    params.emplace_back(exact);
+    params.emplace_back(exact + ".%");
+    const auto rows = con.query(
+        "SELECT value1 FROM key_map_configs_cache_official WHERE key=? OR key LIKE ?", params);
 
-    const auto v = con.query_one(
-        "SELECT value1 FROM key_map_configs_cache_official WHERE key=?", params);
-    if (!v || v->is_null()) return out;
-
-    const std::string xml = v->as_text();
-    std::size_t pos = 0;
-    while (true) {
-        const auto hit = xml.find("<Switch ", pos);
-        if (hit == std::string::npos) break;
-        const auto end = xml.find('>', hit);
-        if (end == std::string::npos) break;
-        out.push_back(xml.substr(hit, end - hit + 1));
-        pos = end + 1;
+    for (const auto& row : rows) {
+        const auto& v = row.at(0);
+        if (v.is_null()) continue;
+        const std::string xml = v.as_text();
+        std::size_t pos = 0;
+        while (true) {
+            const auto hit = xml.find("<Switch ", pos);
+            if (hit == std::string::npos) break;
+            const auto end = xml.find('>', hit);
+            if (end == std::string::npos) break;
+            out.push_back(xml.substr(hit, end - hit + 1));
+            pos = end + 1;
+        }
     }
     return out;
 }
@@ -760,6 +777,24 @@ DriftReport drift_report(const db::Connection& con, std::string_view pkg) {
         p.emplace_back(recentlyused_key(pkg));
         if (auto v = con.query_one(sql_select_cache(), p)) {
             if (!v->is_null()) out.recentlyused = v->as_text();
+        }
+    }
+    // The pinned solution of the ACTIVE mode (whatever lastmodeid names):
+    // the pointer that decides the on-screen keymap, on every generation.
+    if (out.lastmodeid && !out.lastmodeid->empty()) {
+        std::vector<db::Value> p;
+        p.emplace_back(mode_key(pkg, *out.lastmodeid));
+        if (auto v = con.query_one(sql_select_cache(), p)) {
+            if (!v->is_null()) {
+                try {
+                    const json j = json::parse(v->as_text());
+                    if (j.contains("lastSolutionId") && j["lastSolutionId"].is_string()) {
+                        out.active_solution = j["lastSolutionId"].get<std::string>();
+                    }
+                } catch (...) {
+                    // A malformed mode row is reported as "unknown", not an error.
+                }
+            }
         }
     }
     {

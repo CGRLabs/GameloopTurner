@@ -19,25 +19,70 @@ struct Candidate {
 // Probed in order; the first readable file wins. Segoe UI Variable is the
 // Windows 11 default and looks noticeably better, but only ships on 11+.
 constexpr Candidate kSans[] = {
-    {L"C:\\Windows\\Fonts\\segoeuib.ttf", "Segoe UI Bold"},
-    {L"C:\\Windows\\Fonts\\segoeui.ttf", "Segoe UI"},
-    {L"C:\\Windows\\Fonts\\tahoma.ttf", "Tahoma"},
+    {L"C://Windows//Fonts//segoeui.ttf", "Segoe UI"},
+    {L"C://Windows//Fonts//segoeuib.ttf", "Segoe UI Bold"},
+    {L"C://Windows//Fonts//tahoma.ttf", "Tahoma"},
 };
 constexpr Candidate kSemibold[] = {
-    {L"C:\\Windows\\Fonts\\seguisb.ttf", "Segoe UI Semibold"},
-    {L"C:\\Windows\\Fonts\\segoeuib.ttf", "Segoe UI Bold"},
+    {L"C://Windows//Fonts//seguisb.ttf", "Segoe UI Semibold"},
+    {L"C://Windows//Fonts//segoeuib.ttf", "Segoe UI Bold"},
 };
 constexpr Candidate kMono[] = {
-    {L"C:\\Windows\\Fonts\\consola.ttf", "Consolas"},
-    {L"C:\\Windows\\Fonts\\cour.ttf", "Courier New"},
+    {L"C://Windows//Fonts//consola.ttf", "Consolas"},
+    {L"C://Windows//Fonts//cour.ttf", "Courier New"},
 };
 constexpr Candidate kSymbol[] = {
-    {L"C:\\Windows\\Fonts\\seguisym.ttf", "Segoe UI Symbol"},
-    {L"C:\\Windows\\Fonts\\seguiemj.ttf", "Segoe UI Emoji"},
+    {L"C://Windows//Fonts//seguisym.ttf", "Segoe UI Symbol"},
+    {L"C://Windows//Fonts//seguiemj.ttf", "Segoe UI Emoji"},
 };
 constexpr Candidate kIcons[] = {
-    {L"C:\\Windows\\Fonts\\segmdl2.ttf", "Segoe MDL2 Assets"},
-    {L"C:\\Windows\\Fonts\\seguisym.ttf", "Segoe UI Symbol"},
+    {L"C://Windows//Fonts//segmdl2.ttf", "Segoe MDL2 Assets"},
+    {L"C://Windows//Fonts//seguisym.ttf", "Segoe UI Symbol"},
+};
+
+// ── Lean per-role glyph ranges ───────────────────────────────────────────────
+// kGlyphRanges in the header stays intact for full-coverage tests, but it
+// includes the entire 6400-glyph MDL2 Private Use Area. Rasterising that for
+// every face at every size inflated the atlas to hundreds of MB and slowed
+// startup. Each role now gets only what it can draw:
+//   text faces    Latin/Arabic/Cyrillic/Vietnamese + punctuation/symbols
+//   symbol merge  Segoe UI Symbol only (0x2000-0x2BFF)
+//   icon merge    MDL2 PUA only (0xE000-0xF8FF), only on icon-bearing fonts
+constexpr ImWchar kTextRanges[] = {
+    0x0020, 0x024F,  // Basic Latin, Latin-1, Latin Extended-A/B
+    0x0400, 0x04FF,  // Cyrillic
+    0x0600, 0x06FF,  // Arabic
+    0x1E00, 0x1EFF,  // Vietnamese diacritics
+    0x2000, 0x206F,  // punctuation
+    0x2100, 0x214F,  // letterlike symbols (U+2139 info)
+    0x2190, 0x21FF,  // arrows
+    0x25A0, 0x25FF,  // geometric shapes
+    0x2600, 0x26FF,  // misc symbols
+    0x2700, 0x27BF,  // dingbats
+    0,
+};
+// Symbol fallback: only the blocks containing glyphs the UI actually draws
+// (arrows, box drawing, geometric shapes, ★ ⚠ ✓ ✗ etc.).
+constexpr ImWchar kSymbolRanges[] = {
+    0x2100, 0x214F,
+    0x2190, 0x21FF,
+    0x2500, 0x257F,
+    0x25A0, 0x25FF,
+    0x2600, 0x26FF,
+    0x2700, 0x27BF,
+    0,
+};
+// MDL2 icon merge: exactly the 28 icon codepoints used across the UI (instead
+// of the whole 6400-glyph Private Use Area). Keep sorted and paired.
+constexpr ImWchar kIconRanges[] = {
+    0xE12B, 0xE12B, 0xE711, 0xE711, 0xE713, 0xE713, 0xE714, 0xE714,
+    0xE72C, 0xE72C, 0xE73E, 0xE73E, 0xE74D, 0xE74D, 0xE74E, 0xE74E,
+    0xE768, 0xE768, 0xE774, 0xE774, 0xE777, 0xE777, 0xE7EF, 0xE7EF,
+    0xE7F8, 0xE7F8, 0xE80F, 0xE80F, 0xE823, 0xE823, 0xE838, 0xE838,
+    0xE895, 0xE895, 0xE896, 0xE896, 0xE8A5, 0xE8A5, 0xE8A7, 0xE8A7,
+    0xE8B7, 0xE8B7, 0xE8B9, 0xE8B9, 0xE8C8, 0xE8C8, 0xE8EC, 0xE8EC,
+    0xE945, 0xE945, 0xE946, 0xE946, 0xE9D5, 0xE9D5, 0xE9D9, 0xE9D9,
+    0,
 };
 
 // Returns the first readable file in a candidate list as a UTF-8 path, or "".
@@ -100,9 +145,7 @@ void base_config(ImFontConfig& cfg) {
     cfg.PixelSnapH = true;
 }
 
-// Adds one face at one size, with no merging. Used for the semibold weights,
-// where neither the symbol nor the icon face has a matching bold and merging
-// would render the icons heavy and blurry.
+// Adds one face at one size, with no merging (mono faces, no icons).
 ImFont* add_plain(ImFontAtlas* atlas, float px, const Candidate* list, std::size_t n,
                   const char* name) {
     const std::string path = first_existing(list, n);
@@ -113,18 +156,18 @@ ImFont* add_plain(ImFontAtlas* atlas, float px, const Candidate* list, std::size
 
     ImFontConfig cfg;
     base_config(cfg);
-
-    ImFont* f = atlas->AddFontFromFileTTF(path.c_str(), px, &cfg, kGlyphRanges);
+    ImFont* f = atlas->AddFontFromFileTTF(path.c_str(), px, &cfg, kTextRanges);
     if (!f) {
         g_diagnostics.push_back(std::string("font: rasterise failed for ") + list[0].label);
     }
     return f;
 }
 
-// Adds the primary face at one size AND merges the symbol + icon faces into it,
-// which is what makes the ✓ ✗ ⚠ ● ⇄ and the MDL2 glyphs available at that size.
-ImFont* add_with_symbols(ImFontAtlas* atlas, float px, const Candidate* list, std::size_t n,
-                         const char* name) {
+// Adds a primary UI face and, when requested, merges the symbol face (0x2000-
+// 0x2BFF only) and the MDL2 icon face (PUA only). Title/hero faces skip both;
+// only icon-bearing roles (body/small/nav/heading) pay for the icon range.
+ImFont* add_ui_font(ImFontAtlas* atlas, float px, const Candidate* list, std::size_t n,
+                    const char* name, bool with_symbols, bool with_icons) {
     const std::string path = first_existing(list, n);
     if (path.empty()) {
         note_missing(name, list, n);
@@ -133,24 +176,29 @@ ImFont* add_with_symbols(ImFontAtlas* atlas, float px, const Candidate* list, st
 
     ImFontConfig cfg;
     base_config(cfg);
-
-    ImFont* f = atlas->AddFontFromFileTTF(path.c_str(), px, &cfg, kGlyphRanges);
+    ImFont* f = atlas->AddFontFromFileTTF(path.c_str(), px, &cfg, kTextRanges);
     if (!f) {
         g_diagnostics.push_back(std::string("font: rasterise failed for ") + list[0].label);
         return nullptr;
     }
 
-    // Merge the symbol + icon faces in. The array (rather than a
-    // pointer-to-array) is what lets the candidate list decay to Candidate*.
-    for (const Candidate* extras : {kSymbol, kIcons}) {
-        const std::string extra = first_existing(extras, 2);
-        if (extra.empty()) continue;
-
-        ImFontConfig merge;
-        base_config(merge);
-        merge.MergeMode = true;
-
-        atlas->AddFontFromFileTTF(extra.c_str(), px, &merge, kGlyphRanges);
+    if (with_symbols) {
+        const std::string extra = first_existing(kSymbol, 2);
+        if (!extra.empty()) {
+            ImFontConfig merge;
+            base_config(merge);
+            merge.MergeMode = true;
+            atlas->AddFontFromFileTTF(extra.c_str(), px, &merge, kSymbolRanges);
+        }
+    }
+    if (with_icons) {
+        const std::string extra = first_existing(kIcons, 2);
+        if (!extra.empty()) {
+            ImFontConfig merge;
+            base_config(merge);
+            merge.MergeMode = true;
+            atlas->AddFontFromFileTTF(extra.c_str(), px, &merge, kIconRanges);
+        }
     }
     return f;
 }
@@ -178,29 +226,24 @@ Rebuild rebuild(int dpi_scale) {
     // Larger by default than the legacy 14/12 px body sizes: the redesigned UI
     // relies on comfortable reading, and the scale dropdown still reaches down
     // to the small sizes for users who want it tighter.
-    g_fonts.body       = add_with_symbols(atlas, 16.0f * s, kSans, IM_ARRAYSIZE(kSans),
-                                          "Segoe UI 16");
-    g_fonts.small_text = add_with_symbols(atlas, 14.0f * s, kSans, IM_ARRAYSIZE(kSans),
-                                          "Segoe UI 14");
-    g_fonts.nav        = add_with_symbols(atlas, 17.0f * s, kSans, IM_ARRAYSIZE(kSans),
-                                          "Segoe UI 17");
-    // The heading face renders ICONS as well as text (setting_row draws its icon
-    // glyph with it, and nav_active aliases to it). It therefore has to merge
-    // the symbol + MDL2 faces exactly like nav/body do — add_plain() here is
-    // what made every card icon and the active-nav icon fall back to '?' even
-    // for BMP symbols like U+2699, because Segoe UI Semibold alone does not
-    // contain them. Merging renders the icons monochrome at the correct weight,
-    // which is the intended look anyway.
-    g_fonts.heading    = add_with_symbols(atlas, 17.0f * s, kSemibold, IM_ARRAYSIZE(kSemibold),
-                                          "Segoe UI Semibold 17");
-    g_fonts.title      = add_with_symbols(atlas, 26.0f * s, kSemibold, IM_ARRAYSIZE(kSemibold),
-                                          "Segoe UI Semibold 26");
-    g_fonts.app_title  = add_with_symbols(atlas, 28.0f * s, kSemibold, IM_ARRAYSIZE(kSemibold),
-                                          "Segoe UI Semibold 28");
-    g_fonts.mono       = add_with_symbols(atlas, 15.0f * s, kMono, IM_ARRAYSIZE(kMono),
-                                          "Consolas 15");
-    g_fonts.mono_small = add_with_symbols(atlas, 14.0f * s, kMono, IM_ARRAYSIZE(kMono),
-                                          "Consolas 14");
+    g_fonts.body       = add_ui_font(atlas, 16.0f * s, kSans, IM_ARRAYSIZE(kSans),
+                                      "Segoe UI 16", true, true);
+    g_fonts.small_text = add_ui_font(atlas, 14.0f * s, kSans, IM_ARRAYSIZE(kSans),
+                                      "Segoe UI 14", true, true);
+    g_fonts.nav        = add_ui_font(atlas, 17.0f * s, kSans, IM_ARRAYSIZE(kSans),
+                                      "Segoe UI 17", true, true);
+    // Heading renders icons as well as text (setting tiles, buttons, nav_active),
+    // so it merges symbol + MDL2 like the body faces.
+    g_fonts.heading    = add_ui_font(atlas, 17.0f * s, kSemibold, IM_ARRAYSIZE(kSemibold),
+                                      "Segoe UI Semibold 17", true, true);
+    g_fonts.title      = add_ui_font(atlas, 26.0f * s, kSemibold, IM_ARRAYSIZE(kSemibold),
+                                      "Segoe UI Semibold 26", true, false);
+    g_fonts.app_title  = add_ui_font(atlas, 28.0f * s, kSemibold, IM_ARRAYSIZE(kSemibold),
+                                      "Segoe UI Semibold 28", false, false);
+    g_fonts.hero       = add_ui_font(atlas, 38.0f * s, kSemibold, IM_ARRAYSIZE(kSemibold),
+                                      "Segoe UI Semibold 38", false, false);
+    g_fonts.mono       = add_plain(atlas, 15.0f * s, kMono, IM_ARRAYSIZE(kMono), "Consolas 15");
+    g_fonts.mono_small = add_plain(atlas, 14.0f * s, kMono, IM_ARRAYSIZE(kMono), "Consolas 14");
 
     // The active nav item reuses the semibold face — there is no separate bold
     // 15 px entry, and synthesising one would just be the same bytes.
@@ -226,6 +269,7 @@ Rebuild rebuild(int dpi_scale) {
     g_fonts.nav_active = g_fonts.body;
     g_fonts.title = g_fonts.body;
     g_fonts.app_title = g_fonts.body;
+    g_fonts.hero = g_fonts.body;
     g_fonts.mono = g_fonts.body;
     g_fonts.mono_small = g_fonts.body;
     return Rebuild::Fallback;

@@ -7,6 +7,83 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+* **First-run restore point + one-click rollback.** On the first launch with
+  GameLoop found, the tuner quietly saves Configs.db + smk.conf backups and a
+  full `.gltbak` baseline in `%APPDATA%\GameLoopTuner\baseline.gltbak`. Overview
+  and Backups show a **Restore original settings** button; its confirmation
+  explicitly lists what is restored (keymap, smk.conf, clarity/latency flags,
+  VM allocation) and what is **not** covered (guest DNS in `androws.conf`,
+  `ano_tmp` quarantine, transient process priorities / DNS cache). Restoring
+  closes GameLoop, takes a safety snapshot first, and verifies the SHA-256
+  digest of the baseline.
+* **Spotlight onboarding guide.** After the startup intro on first launch, a
+  dimmed walkthrough highlights the protection status, the restore point,
+  keymap protection, clarity, locations and backups with plain-language
+  explanations. Replayable from Settings.
+* **Automatic self-update on launch.** `auto_update_check` now defaults to ON:
+  the tuner checks GitHub Releases on startup and automatically downloads and
+  installs any newer release after SHA-256 verification (no prompt in auto
+  mode). Can be disabled in Settings.
+* **Render Clarity now uses GameLoop's real enum** (`0 Auto, 1 4K, 2 2K,
+  3 1080p, 4 900p, 5 720p`) instead of a 1–3 guess, so values 4 and 5 display
+  correctly and Apply appears as soon as the selection differs from the live
+  value.
+* **Real application icon** (`IDI_ICON1`) drawn in the sidebar and intro via a
+  DX11 texture instead of a recoloured redraw; hype wording removed.
+
+## [2.5.0] — 2026-12-29
+
+### Added
+
+* **"Icon Ember" theme.** Deep-navy surfaces with an ember accent (`#EA542A`)
+  sampled straight from `mythic.png`; selectable alternatives (Aurora Indigo,
+  Mint Emerald, Neon Violet) in Settings. Edge-to-edge sidebar + page canvas
+  with no nested-window insets.
+* **Code-rendered startup intro** (diamond emblem, tick ring, sweeping arc,
+  glow, drifting grid, live startup status, progress bar; Space/Enter/Esc/click
+  to skip; can be replayed or disabled in Settings).
+* **Persistent app settings** in `%APPDATA%\GameLoopTuner\settings.json`:
+  install-root / Configs.db / smk.conf overrides, accent, intro, dry-run,
+  confirm-before-close, background drift monitoring + interval, auto update
+  check.
+* **Flexible GameLoop discovery + manual overrides.** Install root is found via
+  the `GameLoopService` image path, HKLM/HKCU registry, Uninstall keys,
+  Program Files and a fixed-drive scan; an explicit override never silently
+  falls back to another drive's install.
+* **New widget kit:** gradient primary / outlined secondary / soft danger /
+  ghost buttons, segmented tabs, custom sliders, animated toggles, drawlist
+  badges and pills, gauges, key/value rows, log console.
+* **Smart "already fixed" detection.** Overview and Keymaps say the keymap is
+  already fixed and locked and skip the redundant re-apply; anything reverting
+  flips the page back to "Protection needed".
+* **Full Settings page:** GameLoop locations (install / Configs.db / smk.conf
+  with browse, auto, detected-install picker, lock status), safety &
+  automation, appearance & language, updates/maintenance/about.
+* **Quick backup** now covers both Configs.db and smk.conf; new
+  `test_new_features.cpp` suite (intro state machine, settings validation,
+  path normalisation, IPv4/DNS JSON, `/proc/net` parser, GLABox process plan).
+
+### Changed
+
+* Sidebar reorganized to Overview / Keymaps / Performance / Network /
+  Backups / Settings / Activity & Logs; Performance hosts VM-priority tools in
+  a tab; Keymaps moved to a dedicated page.
+* Backups list shows DATABASE and SMK.CONF snapshots with correct restore
+  indexing; restore takes a pre-restore safety snapshot and refuses while
+  GameLoop is running.
+* Network capture picks the first online ADB serial instead of a hardcoded
+  one; DNS input boxes no longer overwrite what you are typing.
+* Process plan includes `GLABoxHeadless.exe` / `GLABoxSVC.exe`; processes are
+  matched against the selected install root.
+* Font atlas glyph ranges trimmed per role (only the symbol blocks and 28 MDL2
+  icons actually used), cutting resident memory from ~380 MB to ~144 MB.
+* Release build: version 2.5.0 single-sourced into the resource file; `/GS`
+  stack cookies enabled.
+
+## [Unreleased]
+
 ### Changed
 
 * **The GameLoop Hub (TAC) variant was removed.** The tool now ships a single
@@ -55,6 +132,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   refuses to run** on an INCOMPATIBLE verdict instead of silently no-op'ing
   after a GameLoop schema change, and the report gains a `[preflight]`
   section so a broken install can be supported from the report alone.
+* **Portable keyboard auto-switch script.** `scripts-ps/Fix-KeyboardAutoSwitch.ps1`
+  (plus a double-click `.bat` wrapper) applies the recommended chain without the
+  tuner binary: discover Configs.db / smk.conf / install root / newest build
+  numerically, preflight the schema, close GameLoop, back up via `VACUUM INTO`,
+  flatten + pin the *discovered* active mode in one transaction, derive jump
+  Tex ids from the engine's own jump table, blind DB + file, quarantine
+  `ano_tmp`, lock `smk.conf` read-only, then verify by fresh re-read.
+  `-DryRun`, `-Verify` (exit 0 = solved) and `-Revert` are supported; the
+  sqlite3 download fallback is pinned and SHA-256-verified. Manual and the
+  7.0.224.0 fresh-reinstall case study: `docs/keyboard-autoswitch-fix.md`.
+  Applied and re-verified after a relaunch on a live 7.0.224.0 install.
 * Unit tests for all three: version parse/compare (incl. prerelease tags
   like `1.2.0.beta` and the "10.0.0 vs 9.99.99" numeric trap), release
   selection + digest refusal, SHA-256 known vectors, i18n fallback + table
@@ -72,6 +160,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   are stored once instead of per language, and the longest help paragraphs
   are translated only where they matter most (Arabic full, Spanish/
   Portuguese minus a few paragraphs, the rest short-string only).
+
+### Fixed
+
+* **Jump-trigger derivation on newer GameLoop builds.** The jump table now
+  lives under a suffixed key (`offcial_config2.<pkg>.<ver>.policy1.<hash>`),
+  so the exact-key read returned nothing and the fix fell back to the stale
+  10004/10046 ids — leaving live triggers (10012/10020/10022 on mode-13
+  builds facing mode 2220) in `smk.conf`. `jump_tex_ids` / `jump_tags_detail`
+  now union the exact key and every suffixed sibling (fixture-DB tests pin
+  both; the script does the same). Symmetrically, Tex 10004 is an in-mode
+  switch on that generation and is correctly left alone.
+* **Install-root discovery for the bare layout.** Newer installers use
+  `<drive>\Program Files\GameLoop` (no `Tencent\` folder); the fixed-drive
+  scan now checks that layout after the Tencent ones, preserving the
+  established preference order on existing installs.
+* **Build 7.0.224.0 marked validated** in the install preflight, after the
+  full chain was applied on a fresh install of it and re-verified still
+  locked after a relaunch (engine refilled only the dormant DB mirror).
 
 ## [2.0.0] — 2026-10-18
 

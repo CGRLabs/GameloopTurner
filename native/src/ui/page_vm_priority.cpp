@@ -1,18 +1,13 @@
 // ─────────────────────────────────────────────────────────────────────────────
-// glt/ui/page_vm_priority.cpp — the VM & Priority page.
-//
-// Ported from pages.py::FixPage for tabname='VM & Priority'.
-//
-// This is the one page whose fix does NOT require GameLoop to be closed:
-// priorities apply to the running processes and reset when they exit. That
-// distinction is called out on the page, because "close GameLoop first" would
-// make this fix impossible to use.
+// glt/ui/page_vm_priority.cpp — live process priority content.
+// Rendered both standalone (legacy entry) and inside Performance's tabs.
 // ─────────────────────────────────────────────────────────────────────────────
 #include "glt/ui/pages.hpp"
 
 #include "glt/core/procs.hpp"
 #include "glt/core/i18n.hpp"
 #include "glt/core/strings.hpp"
+#include "glt/ui/fonts.hpp"
 #include "glt/ui/theme.hpp"
 #include "glt/ui/widgets.hpp"
 
@@ -21,67 +16,65 @@ namespace {
 
 using glt::i18n::tr;
 
-void fix_row(App& app, const fixes::Def& def) {
-    bool on = app.is_pending(def.key);
-    ImGui::PushID(static_cast<int>(def.key));
-    widgets::fix_checkbox(&on, tr(def.label.data()), tr(def.why.data()));
-    if (on != app.is_pending(def.key)) app.toggle_pending(def.key, on);
-    ImGui::PopID();
-}
+ImVec4 col(theme::Rgb c) { return ImVec4(c.r, c.g, c.b, c.a); }
 
 } // namespace
 
-void draw_vm_priority(App& app) {
-    theme::push_transparent();
-    ImGui::BeginChild("##vmp_page", ImVec2(0, 0), ImGuiChildFlags_None,
-                      ImGuiWindowFlags_NoScrollbar);
-    ImGui::BeginChild("##vmp_scroll", ImVec2(0, 0), ImGuiChildFlags_None);
-    theme::pop_transparent();
-
-    widgets::page_header(
-        tr("VM & Priority"),
-        tr("Priorities apply to RUNNING processes - launch the game first, then Apply All. "
-           "They reset when GameLoop exits."));
+void draw_vm_priority_content(App& app) {
+    theme::begin_card(tr("Live Process Priorities"), nullptr, true);
+    widgets::help_marker(tr("Applies to RUNNING GameLoop processes only and resets when they "
+                            "exit. VM engine (GameLoopEmulator / GLABoxHeadless / GameLoopVm) -> "
+                            "High, helper services -> Above Normal, downloader -> Below Normal."));
+    widgets::body_text(
+        tr("Start GameLoop first, then queue this option. It never closes the emulator and "
+           "does not require GameLoop to be shut down."),
+        ImGui::GetContentRegionAvail().x, col(theme::kTextMuted));
+    ImGui::Dummy(ImVec2(0, 8));
 
     for (const auto& def : fixes::for_page(fixes::Page::VmPriority)) {
-        bool on = app.is_pending(def.key);
+        bool on = app.is_queued(def.key);
         std::string desc = std::string(tr(def.why.data()));
         if (!def.risk.empty()) {
-            desc += "\n\n";
-            desc += tr("Risk: ");
+            desc += "\n\nRisk: ";
             desc += tr(def.risk.data());
         }
+        std::string badge = app.is_queued(def.key) ? tr("QUEUED") : std::string(tr("NO RESTART"));
         if (widgets::setting_row(std::to_string(static_cast<int>(def.key)).c_str(),
-                                 "\xE2\x9A\x99", tr(def.label.data()), desc, &on, tr("REAL-TIME"))) {
+                                 "\uE713", tr(def.label.data()), desc, &on, badge)) {
             app.toggle_pending(def.key, on);
         }
-        ImGui::Dummy(ImVec2(0, 4));
     }
 
-    // Live process table, so the user can see whether the target is even
-    // running before ticking the box.
-    ImGui::Dummy(ImVec2(0, 10));
-    theme::begin_card(tr("Running GameLoop processes"));
-    widgets::help_marker(tr("Live list of running GameLoop processes with PID and "
-                         "memory. Use this to confirm the game is running before "
-                         "applying priorities."));
+    if (app.pending_count() > 0) {
+        ImGui::Dummy(ImVec2(0, 8));
+        if (widgets::primary_button(tr("Apply Queued Priorities"), "\uE73E", 240.0f, !app.busy(), 38.0f)) {
+            app.apply_all();
+        }
+    }
+    theme::end_card();
+
+    ImGui::Dummy(ImVec2(0, 12));
+
+    theme::begin_card(tr("Running GameLoop Processes"));
+    ImGui::SameLine(ImGui::GetContentRegionAvail().x - 120.0f);
+    ImGui::BeginDisabled(app.busy());
+    if (ImGui::SmallButton(tr("Refresh now"))) {
+        app.refresh_dashboard();
+    }
+    ImGui::EndDisabled();
 
     const auto& procs = app.dashboard().procs;
     if (procs.empty()) {
-        widgets::body_text(tr("Nothing running. Start GameLoop, then re-diagnose from the "
-                           "Dashboard and tick the fix above."),
-                           ImGui::GetContentRegionAvail().x,
-                           ImVec4(theme::kTextDim.r, theme::kTextDim.g, theme::kTextDim.b, 1.0f));
+        widgets::body_text(tr("No GameLoop processes are running. Launch GameLoop to see its VM "
+                              "and renderer processes here."),
+                           ImGui::GetContentRegionAvail().x, col(theme::kTextMuted));
     } else {
-        const ImGuiID table_id = ImGui::GetID("##proc_table");
         if (ImGui::BeginTable("##proc_table", 3,
                               ImGuiTableFlags_Borders | ImGuiTableFlags_RowBg |
                                   ImGuiTableFlags_SizingStretchProp)) {
-            ImGui::TableSetupColumn(tr("Process"), ImGuiTableColumnFlags_WidthStretch, 0.45f);
-            ImGui::TableSetupColumn("PID", ImGuiTableColumnFlags_WidthFixed, 80.0f);
-            ImGui::TableSetupColumn(tr("Memory"), ImGuiTableColumnFlags_WidthFixed, 100.0f);
-
-            ImGui::TableSetupScrollFreeze(0, 1);
+            ImGui::TableSetupColumn(tr("Process"), ImGuiTableColumnFlags_WidthStretch, 0.5f);
+            ImGui::TableSetupColumn("PID", ImGuiTableColumnFlags_WidthFixed, 90.0f);
+            ImGui::TableSetupColumn(tr("Memory"), ImGuiTableColumnFlags_WidthFixed, 110.0f);
             ImGui::TableHeadersRow();
 
             for (const auto& p : procs) {
@@ -95,14 +88,15 @@ void draw_vm_priority(App& app) {
             }
             ImGui::EndTable();
         }
-        (void)table_id;
     }
-
     theme::end_card();
+}
 
+void draw_vm_priority(App& app) {
+    theme::begin_page("##vmp_scroll");
+    draw_vm_priority_content(app);
     ImGui::Dummy(ImVec2(0, 12));
-    ImGui::EndChild();
-    ImGui::EndChild();
+    theme::end_page();
 }
 
 } // namespace glt::ui
